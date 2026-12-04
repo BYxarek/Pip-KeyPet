@@ -190,7 +190,7 @@ static struct {
     float micro_x, micro_y, next_micro;
     bool touching, petting;
     float fx, fy, path, frame_ms;
-    uint32_t last_tick, press_tick, last_draw;
+    uint32_t last_tick, press_tick;
     bool eco;
 } s = {.bat_pct = -1, .intro = -1, .last_bang = -10}; /* the battery is unknown until the power chip says */
 
@@ -228,7 +228,6 @@ static int mood_voice(int mood)
 
 #define FEAT(f) (!(s.feat_off >> (f) & 1))
 #define HEARS(f) (FEAT(f) && !s.eco) /* listening for breath or bangs keeps the mic on: off when saving energy */
-#define ECO_FRAME_MS 50 /* energy saving: at most 20 frames a second (the face is most of the battery after the panel) */
 void pip_eco(bool on) { s.eco = on; }
 bool pip_eco_on(void) { return s.eco; }
 bool pip_mic_wanted(void) { return HEARS(PIP_F_BLOW) || HEARS(PIP_F_NOISE); }
@@ -974,16 +973,12 @@ static void tick_cb(lv_timer_t *t)
             frame_took((float)lv_tick_elaps(s.last_swap));
             s.last_swap = lv_tick_get();
         }
-        if (s.eco && lv_tick_elaps(s.last_draw) < ECO_FRAME_MS) return; /* the cores rest until the next frame is due */
-        s.last_draw = lv_tick_get();
         s.rface = s.face; /* this moment's eyes, drawn over what the back canvas held two frames ago */
         memcpy(s.rface.drawn, s.back_rects, sizeof s.rface.drawn);
         s.pending = true;
         face_start(&s.rface, (uint16_t *)s.back->data, SCR, SCR);
         return;
     }
-    if (s.eco && lv_tick_elaps(s.last_draw) < ECO_FRAME_MS) return;
-    s.last_draw = lv_tick_get();
     face_rect_t was[4];
     memcpy(was, s.face.drawn, sizeof was);
     face_draw(&s.face, (uint16_t *)s.buf->data, SCR, SCR);

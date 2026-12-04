@@ -50,6 +50,7 @@ lv_obj_t *th_header(lv_obj_t *scr, const char *text, int y);       /* "ПИП-01
 lv_obj_t *th_footer(lv_obj_t *scr, const char *text, int y);       /* the button hints */
 void th_leader(lv_obj_t *label, const char *key, const char *val, int width); /* KEY ...... value, monospace */
 void th_wipe(lv_obj_t *scr, uint32_t bg);                            /* load a screen with a top-down scan, 220 ms */
+void th_cancel_wipe(void);
 lv_obj_t *th_box(lv_obj_t *parent, int x, int y, int w, int h, int radius, uint32_t color); /* a plain filled rectangle */
 extern const char *const th_glyph[10][7];                     /* 5x7 digits, rows of '1' */
 int th_blocks(th_cell_t *c, int x0, int y0, const char *shape, int pitch, int size); /* cells for "00:00"-like digits */

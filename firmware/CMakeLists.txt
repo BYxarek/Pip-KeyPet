@@ -1,4 +1,5 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.22)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-set(PROJECT_VER "1.1.0") # what the panel shows and tools/release.sh name the build by it
+idf_build_set_property(MINIMAL_BUILD ON)
+set(PROJECT_VER "1.1.2") # what the panel shows and tools/release.sh name the build by it
 project(keypet)

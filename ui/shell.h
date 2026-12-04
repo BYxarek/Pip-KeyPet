@@ -37,6 +37,7 @@ typedef struct {
 extern const app_t apps[];
 extern const int app_count; /* the menu's: the first ones; the grouped ones follow up to app_total */
 extern const int app_total;
+void apps_profile_changed(void);
 void apps_init(void);                  /* background work that outlives an open app (the timer) */
 void shell_home(void);                 /* back to Pip */
 void shell_updating(void);             /* "Обновление" over everything, held lit: the panel is about to flash */

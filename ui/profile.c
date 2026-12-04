@@ -10,7 +10,6 @@ profile_t profile = {
     .link = {{"GitHub", "Pip-KeyPet", "https://github.com/NovikovVisuals/Pip-KeyPet"}},
 };
 int profile_rev = 1;
-static void (*on_change)(void);
 
 int profile_links(void)
 {
@@ -33,10 +32,4 @@ int profile_brand(const char *url)
     return BRAND_NONE;
 }
 
-void profile_changed(void)
-{
-    profile_rev++;
-    if (on_change) on_change();
-}
-
-void profile_on_change(void (*cb)(void)) { on_change = cb; }
+void profile_changed(void) { profile_rev++; }

@@ -175,23 +175,33 @@ const $ = id => document.getElementById(id);
 let names = [], tune = null, st = null, hist = [], histBuf = [], picked = new Set(), dragging = false;
 // two ways to the board: the USB bridge (server-sent events), or straight over Bluetooth (Chrome's Web Bluetooth)
 const SVC = '50495044-4247-4b45-5950-455400000001', RX = '50495044-4247-4b45-5950-455400000002', TX = '50495044-4247-4b45-5950-455400000003';
-let bt = null, btq = Promise.resolve(), usb = null;
+let bt = null, txQueue = Promise.resolve(), usb = null;
 const send = c => {
-  if (usb && usb.writable) { const w = usb.writable.getWriter(); return w.write(new TextEncoder().encode(c + '\n')).finally(() => w.releaseLock()); }
-  if (!bt) return fetch('/cmd', {method: 'POST', body: c});
+  const p = usb, g = bt;
   const data = new TextEncoder().encode(c + '\n');
-  btq = btq.then(() => bt.writeValueWithoutResponse(data)).catch(() => {});
-  return btq;
+  txQueue = txQueue.then(async () => {
+    if (p && p === usb && p.writable) {
+      const w = p.writable.getWriter();
+      try { await w.write(data); } finally { w.releaseLock(); }
+    } else if (g && g === bt) {
+      for (let i = 0; i < data.length; i += 20) await g.writeValueWithResponse(data.subarray(i, i + 20));
+    } else if (location.protocol !== 'file:' && !p && !g) {
+      await fetch('/cmd', {method: 'POST', body: c});
+    }
+  }).catch(e => { $('via').textContent = e.message; });
+  return txQueue;
 };
 /* the cable straight from the browser (Web Serial): no bridge needed, the page can be a plain file */
 $('usb').onclick = async () => {
   try {
-    usb = await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]});
-    await usb.open({baudRate: 115200});
+    if (usb) return;
+    const p = await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]});
+    await p.open({baudRate: 115200});
+    usb = p;
     try { await usb.setSignals({dataTerminalReady: false, requestToSend: false}); } catch (e) {}
     $('via').textContent = 'USB';
     (async () => {
-      const dec = new TextDecoder(), r = usb.readable.getReader();
+      const dec = new TextDecoder(), r = p.readable.getReader();
       let acc = '';
       try {
         for (;;) {
@@ -201,7 +211,12 @@ $('usb').onclick = async () => {
           let i;
           while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i).replace(/\r$/, '')); acc = acc.slice(i + 1); }
         }
-      } catch (e) { $('via').textContent = 'USB отключён'; }
+      } catch {} finally {
+        r.releaseLock();
+        if (usb === p) usb = null;
+        await p.close().catch(() => {});
+        $('via').textContent = 'USB отключён';
+      }
     })();
     setTimeout(() => { send('names'); send('tune'); }, 800);
   } catch (e) { if (e.name !== 'NotFoundError') $('via').textContent = 'USB: ' + e.message; }
@@ -213,8 +228,9 @@ $('bt').onclick = async () => {
     const tx = await svc.getCharacteristic(TX);
     bt = await svc.getCharacteristic(RX);
     let acc = '';
+    const dec = new TextDecoder();
     tx.addEventListener('characteristicvaluechanged', e => {
-      acc += new TextDecoder().decode(e.target.value);
+      acc += dec.decode(e.target.value, {stream: true});
       let i;
       while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i)); acc = acc.slice(i + 1); }
     });
@@ -365,10 +381,20 @@ $('chart').onmouseleave = () => $('tip').style.display = 'none';
 
 let alive = 0;
 function onLine(l) {
-    if (l.startsWith('@S ')) { st = JSON.parse(l.slice(3)); alive = Date.now(); render(); }
+    if (l.startsWith('@S ')) {
+      let next;
+      try { next = JSON.parse(l.slice(3)); } catch { return; }
+      if (!Array.isArray(next?.n) || !Array.isArray(next.why)) return;
+      st = next; alive = Date.now(); render();
+    }
     else if (l.startsWith('@N ')) { names = l.slice(3).split(','); buildMoods(); if (tune) buildTune(); }
     else if (l.startsWith('@K ')) { const [n, v, min, max] = l.slice(3).split(' '); knobs[n] = {v: +v, min: +min, max: +max}; }
-    else if (l.startsWith('@T ')) { const first = !tune; tune = JSON.parse(l.slice(3)); if (first || !dragging) buildTune(); }
+    else if (l.startsWith('@T ')) {
+      let next;
+      try { next = JSON.parse(l.slice(3)); } catch { return; }
+      if (!Array.isArray(next?.urges)) return;
+      const first = !tune; tune = next; if (first || !dragging) buildTune();
+    }
     else if (l.startsWith('@H ')) {
       if (l === '@H end') { hist = histBuf; drawHist(); return; }
       const a = l.slice(3).split(' ').map(Number);

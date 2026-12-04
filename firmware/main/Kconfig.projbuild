@@ -1,0 +1,9 @@
+menu "Pip-KeyPet"
+
+    config ESP_WIFI_ENABLED
+        bool "Enable Wi-Fi in the ESP32-S3 build"
+        help
+            The ESP-IDF component gives this symbol a default without a prompt.
+            Expose it so the BLE-only firmware can select n in sdkconfig.defaults.
+
+endmenu

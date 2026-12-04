@@ -457,30 +457,35 @@ static void torch_open(lv_obj_t *scr)
    so the brand mark in the middle can cover modules and the code still scans. */
 #include "src/libs/qrcode/qrcodegen.h"
 
-#define QR_COUNT (profile_links() ? profile_links() : 1) /* the links set in the panel (profile.h) */
+#define QR_COUNT qr.count
 #define QR_PX 240
 #define QR_TERM 252 /* the terminal's code fills its ink plate, modules in the background colour */
 static struct {
     lv_obj_t *pg[2], *img[2], *service[2], *name[2]; /* two pages: the one up and the one sliding in */
-    lv_obj_t *dots[8], *head, *grid;
-    th_cell_t pages[8];
-    lv_draw_buf_t *buf[8];   /* every code drawn once: the Telegram plane takes longer than a frame */
+    lv_obj_t *dots[PROFILE_LINKS], *head, *grid, *screen;
+    th_cell_t pages[PROFILE_LINKS];
+    lv_draw_buf_t *buf[PROFILE_LINKS];   /* every code drawn once: the Telegram plane takes longer than a frame */
     lv_timer_t *warm;
-    int i, size, dir, theme, cur, rev; /* rev: the profile the codes were drawn from */
-    uint8_t done;             /* which bufs hold their code for this theme */
+    int i, size, dir, theme, cur, rev, count; /* rev: the profile the codes were drawn from */
+    uint8_t done, valid;       /* rendered pages and pages with a scannable code */
 } qr;
 
 static void qr_render(int i)
 {
     if (qr.done >> i & 1) return;
     qr.done |= (uint8_t)(1 << i);
+    qr.valid &= ~(1u << i);
+    if (!qr.buf[i]) qr.buf[i] = lv_draw_buf_create(qr.size, qr.size, LV_COLOR_FORMAT_ARGB8888, 0);
+    if (!qr.buf[i]) return;
     const char *text = profile_link(i)->url;
+    if (!*text) return;
     int brand = profile_brand(text);
     static uint8_t code[qrcodegen_BUFFER_LEN_FOR_VERSION(10)], tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(10)];
     uint32_t *px = (uint32_t *)qr.buf[i]->data, size = qr.size;
     uint32_t light = TH_TERMINAL ? 0xFF000000 | th->text : 0xFFFFFFFF, dark = TH_TERMINAL ? 0xFF000000 | th->bg : 0xFF000000;
     for (uint32_t i = 0; i < size * size; i++) px[i] = light;
     if (!qrcodegen_encodeText(text, tmp, code, qrcodegen_Ecc_HIGH, 1, 10, qrcodegen_Mask_AUTO, true)) return;
+    qr.valid |= 1u << i;
     /* whole pixels per module and a quiet zone: four modules on white, the plate's 10 px edge in the terminal */
     int n = qrcodegen_getSize(code), m = TH_TERMINAL ? (int)(size - 20) / n : (int)size / (n + 4), off = ((int)size - m * n) / 2;
     for (int y = 0; y < n; y++)
@@ -495,7 +500,7 @@ static void qr_render(int i)
 
 static void qr_warm(lv_timer_t *t) /* the others, one a tick, while nobody is swiping yet */
 {
-    for (int i = 0; i < QR_COUNT && i < 8; i++)
+    for (int i = 0; i < QR_COUNT; i++)
         if (!(qr.done >> i & 1)) { qr_render(i); return; }
     lv_timer_delete(t), qr.warm = NULL;
 }
@@ -503,7 +508,15 @@ static void qr_warm(lv_timer_t *t) /* the others, one a tick, while nobody is sw
 static void qr_fill(int p, int i) /* page p shows code i */
 {
     qr_render(i);
-    lv_image_set_src(qr.img[p], qr.buf[i]);
+    bool valid = (qr.valid >> i) & 1;
+    if (valid) lv_image_set_src(qr.img[p], qr.buf[i]);
+    if (valid) lv_obj_remove_flag(qr.img[p], LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(qr.img[p], LV_OBJ_FLAG_HIDDEN);
+    if (!valid) {
+        lv_label_set_text(qr.service[p], profile_links() ? "Ссылка не помещается в QR" : "Нет ссылок");
+        if (!TH_TERMINAL) lv_label_set_text(qr.name[p], "");
+        return;
+    }
     if (TH_TERMINAL) {
         char t[96];
         snprintf(t, sizeof t, "%s #%06X // %s#", profile_link(i)->service, (unsigned)th->dim, profile_link(i)->handle);
@@ -520,9 +533,19 @@ static void qr_marks(void) /* where we are: the header and the page cells, or th
         char t[48];
         snprintf(t, sizeof t, "пип-01 // qr %d/%d", qr.i + 1, QR_COUNT);
         lv_label_set_text(qr.head, th_label(t));
-        for (int k = 0; k < QR_COUNT && k < 8; k++) th_cell_set(qr.grid, &qr.pages[k], k == qr.i ? th->text : th->off);
-    } else
-        for (int k = 0; k < QR_COUNT && k < 8; k++) lv_obj_set_style_bg_opa(qr.dots[k], k == qr.i ? LV_OPA_COVER : LV_OPA_30, 0);
+        for (int k = 0; k < PROFILE_LINKS; k++) {
+            qr.pages[k].x = SCR / 2 - (QR_COUNT * 11 - 2) / 2 + k * 11;
+            qr.pages[k].color = k >= QR_COUNT ? TH_NONE : k == qr.i ? th->text : th->off;
+        }
+        lv_obj_invalidate(qr.grid);
+    } else {
+        for (int k = 0; k < PROFILE_LINKS; k++) {
+            lv_obj_set_x(qr.dots[k], SCR / 2 + (int)((k - (QR_COUNT - 1) / 2.0f) * 18));
+            if (k >= QR_COUNT) lv_obj_add_flag(qr.dots[k], LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_remove_flag(qr.dots[k], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_bg_opa(qr.dots[k], k == qr.i ? LV_OPA_COVER : LV_OPA_30, 0);
+        }
+    }
 }
 
 /* a carousel: the code goes with the finger and the next one comes in right behind it */
@@ -565,21 +588,47 @@ static void qr_gesture(lv_event_t *e)
 
 static void qr_close(void)
 {
+    qr.screen = NULL;
     lv_anim_delete(&qr, qr_slide);
     if (qr.warm) lv_timer_delete(qr.warm), qr.warm = NULL;
 }
 
+static void qr_sync(void)
+{
+    if (qr.rev != profile_rev) qr.done = qr.valid = 0, qr.rev = profile_rev, qr.i = 0;
+    qr.count = profile_links();
+    if (!qr.count) qr.count = 1;
+    lv_image_set_src(qr.img[0], NULL);
+    lv_image_set_src(qr.img[1], NULL);
+    for (int k = QR_COUNT; k < PROFILE_LINKS; k++) {
+        if (qr.buf[k]) lv_draw_buf_destroy(qr.buf[k]), qr.buf[k] = NULL;
+    }
+    if (!qr.warm) qr.warm = lv_timer_create(qr_warm, 60, NULL);
+}
+
+void apps_profile_changed(void)
+{
+    if (!qr.screen) return;
+    lv_anim_delete(&qr, qr_slide);
+    qr_sync();
+    lv_obj_set_style_translate_x(qr.pg[qr.cur], 0, 0);
+    lv_obj_add_flag(qr.pg[!qr.cur], LV_OBJ_FLAG_HIDDEN);
+    qr_fill(qr.cur, qr.i);
+    qr_marks();
+}
+
 static void qr_open(lv_obj_t *scr)
 {
+    qr.screen = scr;
     int size = TH_TERMINAL ? QR_TERM : QR_PX;
-    if (qr.theme != theme_index() + 1) qr.done = 0, qr.theme = theme_index() + 1; /* other colours */
-    if (qr.rev != profile_rev) qr.done = 0, qr.rev = profile_rev, qr.i = 0;  /* other links */
-    for (int k = 0; k < QR_COUNT && k < 8; k++) {
-        if (qr.buf[k] && qr.size != size) lv_draw_buf_destroy(qr.buf[k]), qr.buf[k] = NULL, qr.done = 0;
-        if (!qr.buf[k]) qr.buf[k] = lv_draw_buf_create(size, size, LV_COLOR_FORMAT_ARGB8888, 0);
+    if (qr.theme != theme_index() + 1) qr.done = qr.valid = 0, qr.theme = theme_index() + 1;
+    if (qr.size != size) {
+        for (int k = 0; k < PROFILE_LINKS; k++) {
+            if (qr.buf[k]) lv_draw_buf_destroy(qr.buf[k]), qr.buf[k] = NULL;
+        }
+        qr.done = qr.valid = 0;
+        qr.size = size;
     }
-    qr.size = size;
-    if (!qr.warm) qr.warm = lv_timer_create(qr_warm, 60, NULL);
     lv_obj_add_event_cb(scr, qr_gesture, LV_EVENT_GESTURE, NULL);
     for (int p = 0; p < 2; p++) {
         lv_obj_t *pg = qr.pg[p] = th_box(scr, 0, 0, SCR, SCR, 0, 0);
@@ -602,12 +651,13 @@ static void qr_open(lv_obj_t *scr)
     }
     if (TH_TERMINAL) {
         qr.head = th_header(scr, "", 40);
-        for (int k = 0; k < QR_COUNT && k < 8; k++) qr.pages[k] = (th_cell_t){(int16_t)(SCR / 2 - (QR_COUNT * 11 - 2) / 2 + k * 11), 376, 9, 9, th->off};
-        qr.grid = th_cells(scr, qr.pages, QR_COUNT < 8 ? QR_COUNT : 8);
+        for (int k = 0; k < PROFILE_LINKS; k++) qr.pages[k] = (th_cell_t){0, 376, 9, 9, TH_NONE};
+        qr.grid = th_cells(scr, qr.pages, PROFILE_LINKS);
         th_footer(scr, TH_LEFT " " TH_RIGHT " свайп   " TH_DOWN " назад", 399);
     } else
-        for (int k = 0; k < QR_COUNT && k < 8; k++)
-            qr.dots[k] = dot(scr, SCR / 2 + (int)((k - (QR_COUNT - 1) / 2.0f) * 18), SCR - 54, 8, th->text);
+        for (int k = 0; k < PROFILE_LINKS; k++)
+            qr.dots[k] = dot(scr, 0, SCR - 54, 8, th->text);
+    qr_sync();
     qr.cur = 0;
     lv_obj_add_flag(qr.pg[1], LV_OBJ_FLAG_HIDDEN);
     qr_fill(0, qr.i);

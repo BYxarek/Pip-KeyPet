@@ -57,15 +57,31 @@
 
 ## Для разработчиков
 
-`ui/` — переносимый C + LVGL 9.5, общий для трёх сборок: прошивки (ESP-IDF 5.5), симулятора в браузере и
+`ui/` — переносимый C + LVGL 9.6, общий для трёх сборок: прошивки (ESP-IDF 6.1.1), симулятора в браузере и
 консольного рекордера с проверками. Подробности — в [CLAUDE.md](CLAUDE.md).
 
 ```
 git submodule update --init                                     # LVGL
 cmake -S sim -B build -G Ninja && cmake --build build && python3 sim/check.py   # симулятор и проверки
 emcmake cmake -S sim -B build-web -G Ninja && cmake --build build-web && python3 sim/serve.py   # веб-симулятор
-. ~/esp/esp-idf/export.sh && firmware/flash.sh                  # своя сборка на плату, с логом
+idf.py -C firmware build                                       # сборка для ESP32-S3 в окружении ESP-IDF 6.1.1
+firmware/flash.sh                                               # macOS: сборка, прошивка и лог
 tools/release.sh                                                # прошивка для панели: docs/firmware/firmware.js
+```
+
+На Windows откройте PowerShell для ESP-IDF 6.1.1 из Espressif Installation Manager. На Linux и macOS активируйте
+установленный ESP-IDF 6.1.1. Для прошивки из командной строки добавьте `-p COM3 flash` к `idf.py -C firmware`,
+подставив порт своего брелока. Отчёт о миграции и аудите находится в [docs/audit-esp-idf-6.1.1.md](docs/audit-esp-idf-6.1.1.md).
+Если в `firmware/sdkconfig` сохранились настройки прежней сборки, проверьте, что основная консоль выбрана как
+USB Serial/JTAG, а Wi-Fi выключен в разделе **Pip-KeyPet**. При сборке с чистой конфигурацией действуют эти значения из `sdkconfig.defaults`.
+
+Команды пересборки файла прошивки для панели в PowerShell ESP-IDF.
+
+```powershell
+$env:KEYPET_PUBLIC = '1'
+idf.py -C firmware -B firmware/build-release build
+if ($LASTEXITCODE -eq 0) { python tools/pack_firmware.py }
+Remove-Item Env:KEYPET_PUBLIC
 ```
 
 Панель — это `docs/index.html` (настройки и прошивка, Web Serial и Web Bluetooth прямо из браузера) и

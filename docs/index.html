@@ -198,7 +198,7 @@ details p{margin:8px 0 0}
 
         <div class="card">
           <h3>Экран и батарея</h3>
-          <div class="toggle"><div>Режим энергосбережения<small>не больше 20 кадров в секунду, глаза не катаются от наклона, микрофон выключен, во сне выключается Bluetooth (уведомления придут, когда Пип проснётся)</small></div>
+          <div class="toggle"><div>Режим энергосбережения<small>глаза не катаются от наклона, микрофон выключен, во сне выключается Bluetooth (уведомления придут, когда Пип проснётся)</small></div>
             <label class="switch"><input type="checkbox" id="eco" aria-label="Режим энергосбережения"><span></span></label></div>
           <div><label for="power">Засыпать, если Пипа не трогать</label>
             <select id="power">
@@ -303,19 +303,45 @@ const fw = window.PIP_FIRMWARE;
 $('fwinfo').textContent = fw ? `В панели прошивка ${fw.version} от ${fw.built}.` : 'Файл прошивки не найден (docs/firmware/firmware.js).';
 
 /* ---------- the link: a USB serial port (Web Serial) or Bluetooth ---------- */
-let port = null, reader = null, ble = null, bleq = Promise.resolve(), alive = 0, cfg = null;
+let port = null, reader = null, reading = null, ble = null, alive = 0, cfg = null;
+let sendQueue = Promise.resolve(), profileWait = null;
 const enc = new TextEncoder();
-async function send(c) {
-  if (port && port.writable) { const w = port.writable.getWriter(); await w.write(enc.encode(c + '\n')); w.releaseLock(); }
-  else if (ble) { bleq = bleq.then(() => ble.writeValueWithoutResponse(enc.encode(c + '\n'))).catch(() => {}); return bleq; }
+function send(c) {
+  const p = port, g = ble;
+  const bytes = enc.encode(c + '\n');
+  const sent = sendQueue.then(async () => {
+    if (p && p === port && p.writable) {
+      const w = p.writable.getWriter();
+      try { await w.write(bytes); } finally { w.releaseLock(); }
+    } else if (g && g === ble) {
+      for (let i = 0; i < bytes.length; i += 20) await g.writeValueWithResponse(bytes.subarray(i, i + 20));
+    } else throw new Error('Брелок отключён');
+  });
+  sendQueue = sent.catch(() => {});
+  return sent;
+}
+function sendSetting(c) {
+  send(c).catch(e => state(e.message, !!(port || ble)));
+}
+function jsonLine(l) {
+  try { return JSON.parse(l.slice(3)); } catch { return null; }
 }
 function onLine(l) {
   if (l.startsWith('@S ')) {
+    const s = jsonLine(l);
+    if (!s || typeof s.m !== "string") return;
     alive = Date.now();
-    const s = JSON.parse(l.slice(3));
     $('mood').textContent = s.m;
     $('bat').textContent = s.bat >= 0 ? `${s.bat}%${s.ch ? ' · заряжается' : ''}` : '—';
-  } else if (l.startsWith('@C ')) { cfg = JSON.parse(l.slice(3)); fill(); }
+  } else if (l.startsWith('@C ')) {
+    const next = jsonLine(l);
+    if (!Array.isArray(next?.links) || !Array.isArray(next.feat)) return;
+    cfg = next;
+    if (!profileWait) fill();
+    else if (profileWait.matches(next)) profileWait.resolve();
+  } else if (l.startsWith('@E ') && profileWait) {
+    profileWait.reject(new Error('Брелок отклонил запись (' + l.slice(3) + ')'));
+  }
   else if (l.startsWith('@B ') && batRows) {
     if (l === '@B end') {
       const csv = 'seq,uptime_s,mv,percent,charging,usb,eco,screen_lit_percent\n' + batRows.map(r => {
@@ -329,41 +355,63 @@ function onLine(l) {
     } else batRows.push(l.slice(3));
   }
 }
-async function readLoop() {
+async function readLoop(p) {
   const dec = new TextDecoder();
   let acc = '';
   try {
-    while (port && port.readable) {
-      reader = port.readable.getReader();
-      for (;;) {
-        const {value, done} = await reader.read();
-        if (done) break;
-        acc += dec.decode(value, {stream: true});
-        let i;
-        while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i).replace(/\r$/, '')); acc = acc.slice(i + 1); }
+    while (port === p && p.readable) {
+      const current = reader = p.readable.getReader();
+      try {
+        for (;;) {
+          const {value, done} = await current.read();
+          if (done) return;
+          acc += dec.decode(value, {stream: true});
+          let i;
+          while ((i = acc.indexOf('\n')) >= 0) {
+            const line = acc.slice(0, i).replace(/\r$/, '');
+            acc = acc.slice(i + 1);
+            onLine(line);
+          }
+          if (acc.length > 8192) acc = '';
+        }
+      } catch {
+        acc = '';
+        break;
+      } finally {
+        current.releaseLock();
+        if (reader === current) reader = null;
       }
-      reader.releaseLock();
     }
-  } catch (e) { /* unplugged */ }
-  reader = null;
+  } finally {
+    if (port === p) {
+      port = null;
+      await p.close().catch(() => {});
+      state('USB отключён', false);
+    }
+  }
 }
 async function openPort(p) {
+  if (port) await closePort();
+  await p.open({baudRate: 115200});
   port = p;
-  await port.open({baudRate: 115200});
-  try { await port.setSignals({dataTerminalReady: false, requestToSend: false}); } catch (e) {}
-  readLoop();
-  state('По кабелю', true);
-  /* opening the port may reset the keychain: ask until it answers (it boots in ~4 s) */
+  try { await p.setSignals({dataTerminalReady: false, requestToSend: false}); } catch {}
   cfg = null;
-  const ask = setInterval(() => { if (cfg || !port) clearInterval(ask); else send('config'); }, 1000);
+  alive = Date.now();
+  reading = readLoop(p);
+  state('По кабелю', true);
+  const ask = setInterval(() => {
+    if (cfg || port !== p) clearInterval(ask);
+    else send('config').catch(() => {});
+  }, 1000);
 }
 async function closePort() {
   if (!port) return null;
   const p = port;
   port = null;
-  try { if (reader) await reader.cancel(); } catch (e) {}
-  await new Promise(r => setTimeout(r, 100));
-  try { await p.close(); } catch (e) {}
+  await reader?.cancel().catch(() => {});
+  await reading;
+  await sendQueue;
+  await p.close();
   return p;
 }
 function state(text, on) { $('state').textContent = text; document.body.classList.toggle('linked', on); }
@@ -379,15 +427,17 @@ $('ble').onclick = async () => {
     const tx = await svc.getCharacteristic(TX);
     ble = await svc.getCharacteristic(RX);
     let acc = '';
+    const dec = new TextDecoder();
     tx.addEventListener('characteristicvaluechanged', e => {
-      acc += new TextDecoder().decode(e.target.value);
+      acc += dec.decode(e.target.value, {stream: true});
       let i;
       while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i)); acc = acc.slice(i + 1); }
     });
     await tx.startNotifications();
     dev.addEventListener('gattserverdisconnected', () => { ble = null; state('Bluetooth отключился', false); });
     state('По Bluetooth', true);
-    send('config');
+    alive = Date.now();
+    await send('config');
   } catch (e) { if (e.name !== 'NotFoundError') state('Bluetooth: ' + e.message, false); }
 };
 setInterval(() => { if ((port || ble) && Date.now() - alive > 4000 && alive) state('Пип не отвечает — переподключи', false); }, 1000);
@@ -416,18 +466,59 @@ function fill() {
   $('ver').textContent = cfg.ver || '—';
   $('needlink').textContent = 'Изменения сохраняются в самом брелоке сразу.';
 }
-const flashSaved = id => { $(id).classList.add('show'); setTimeout(() => $(id).classList.remove('show'), 1500); };
-$('saveName').onclick = () => { send(`name ${clean($('first').value)}|${clean($('last').value)}|${clean($('org').value)}`); flashSaved('savedName'); };
-$('saveLinks').onclick = async () => {
-  for (let i = 0; i < 4; i++) await send(`link ${i} ${clean($('ls' + i).value)}|${clean($('lh' + i).value)}|${clean($('lu' + i).value)}`);
-  flashSaved('savedLinks');
-};
-$('power').onchange = e => send('power ' + e.target.value);
-$('bright').onchange = e => send('bright ' + e.target.value);
-$('eco').onchange = e => send('eco ' + (e.target.checked ? 1 : 0));
-$('theme').onchange = e => send('theme ' + e.target.value);
-$('privacy').onchange = e => send('privacy ' + e.target.value);
-$('feats').onchange = e => send(`feat ${e.target.id.slice(1)} ${e.target.checked ? 1 : 0}`);
+function fields(ids, max) {
+  return ids.map((id, i) => {
+    const value = clean($(id).value);
+    const label = $(id).getAttribute('aria-label') || $(id).placeholder;
+    if (enc.encode(value).length > max[i]) throw new Error('Поле «' + label + '» длиннее ' + max[i] + ' байт');
+    return value;
+  });
+}
+async function saveProfile(command, matches) {
+  let timer;
+  const reply = new Promise((resolve, reject) => {
+    profileWait = {matches, resolve, reject};
+    timer = setTimeout(() => reject(new Error('Брелок не подтвердил запись')), 5000);
+  });
+  try {
+    await Promise.all([send(command), reply]);
+  } finally {
+    clearTimeout(timer);
+    profileWait = null;
+  }
+}
+async function save(label, action) {
+  const buttons = [$('saveName'), $('saveLinks')];
+  buttons.forEach(b => b.disabled = true);
+  const out = $(label);
+  out.classList.remove('show');
+  try {
+    await action();
+    out.textContent = 'Сохранено';
+    fill();
+  } catch (e) {
+    out.textContent = e.message;
+  } finally {
+    out.classList.add('show');
+    buttons.forEach(b => b.disabled = false);
+  }
+}
+$('saveName').onclick = () => save('savedName', async () => {
+  const [first, last, org] = fields(['first', 'last', 'org'], [31, 31, 23]);
+  await saveProfile('name ' + [first, last, org].join('|'), c => c.first === first && c.last === last && c.org === org);
+});
+$('saveLinks').onclick = () => save('savedLinks', async () => {
+  const links = Array.from({length: 4}, (_, i) => fields(['ls' + i, 'lh' + i, 'lu' + i], [19, 47, 199]));
+  for (const [i, link] of links.entries()) {
+    await saveProfile('link ' + i + ' ' + link.join('|'), c => link.every((v, k) => c.links[i]?.[k] === v));
+  }
+});
+$('power').onchange = e => sendSetting('power ' + e.target.value);
+$('bright').onchange = e => sendSetting('bright ' + e.target.value);
+$('eco').onchange = e => sendSetting('eco ' + (e.target.checked ? 1 : 0));
+$('theme').onchange = e => sendSetting('theme ' + e.target.value);
+$('privacy').onchange = e => sendSetting('privacy ' + e.target.value);
+$('feats').onchange = e => sendSetting('feat ' + e.target.id.slice(1) + ' ' + (e.target.checked ? 1 : 0));
 
 /* ---------- tabs ---------- */
 $('tabs').onclick = e => {
@@ -437,11 +528,11 @@ $('tabs').onclick = e => {
   document.querySelectorAll('section[data-tab]').forEach(s => s.hidden = s.dataset.tab !== t);
 };
 $('openDebug').onclick = async () => { await closePort(); state('Отладка открыта в новой вкладке', false); window.open('debug.html', '_blank'); };
-$('devOn').onclick = () => send('dev 1');
+$('devOn').onclick = () => sendSetting('dev 1');
 let batRows = null;
-$('batGet').onclick = () => { batRows = []; send('bat'); };
-$('batClear').onclick = () => { if (confirm('Стереть лог батареи на брелоке?')) send('bat clear'); };
-$('devOff').onclick = () => send('dev 0');
+$('batGet').onclick = () => { batRows = []; sendSetting('bat'); };
+$('batClear').onclick = () => { if (confirm('Стереть лог батареи на брелоке?')) sendSetting('bat clear'); };
+$('devOff').onclick = () => sendSetting('dev 0');
 
 /* ---------- flashing (esptool-js) ---------- */
 $('flash').onclick = async () => {
@@ -450,7 +541,7 @@ $('flash').onclick = async () => {
   $('flash').disabled = true;
   try {
     $('flashState').textContent = 'Готовлюсь...';
-    const {ESPLoader, Transport} = await import('https://unpkg.com/esptool-js@0.6.1/bundle.js');
+    const {ESPLoader, Transport} = await import('https://unpkg.com/esptool-js@0.7.1/bundle.js');
     /* ask Pip to show "Обновление" first: the screen keeps that frame while the chip is in the flasher.
        Firmware that is not Pip's (a factory one, an empty chip) never answers: then just go on after a few seconds. */
     if (!port) await openPort(await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]}));

@@ -10,6 +10,8 @@
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_random.h"
+#include "esp_system.h"
+#include "esp_sleep.h"
 #include "esp_timer.h"
 #include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
@@ -18,8 +20,12 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include <string.h>
+#include <stdatomic.h>
+#include <inttypes.h>
+#include <stdlib.h>
 #include <time.h>
 #include "board.h"
+#include "journal.h"
 #include "pet.h"
 #include "face.h"
 #include "pip.h"
@@ -71,12 +77,24 @@ static void theme_load(void)
 }
 
 /* what notifications may show (phone.h PHONE_PRIV_*): kept in NVS when it changes, read back at boot */
-static void privacy_save(int mode)
+static atomic_int privacy_pending = -1;
+static void privacy_save(int mode) { atomic_store(&privacy_pending, mode); }
+
+static void privacy_keep(void)
 {
+    int mode = atomic_exchange(&privacy_pending, -1);
+    if (mode < 0) return;
     nvs_handle_t h;
-    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_i8(h, "privacy", (int8_t)mode) == ESP_OK) nvs_commit(h);
-    nvs_close(h);
+    esp_err_t err = nvs_open("keypet", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_i8(h, "privacy", (int8_t)mode);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        int empty = -1;
+        atomic_compare_exchange_strong(&privacy_pending, &empty, mode);
+    }
 }
 
 static void privacy_load(void)
@@ -91,32 +109,41 @@ static void privacy_load(void)
 }
 
 /* The owner's settings and profile (the badge, the QR links), kept in NVS: what the panel changes */
-static int bright = 80; /* the panel's full brightness, % */
-static volatile bool bright_changed; /* the panel task applies it */
+static atomic_int bright = 80; /* the panel's full brightness, % */
+static atomic_bool bright_changed; /* the panel task applies it */
 int settings_brightness(void) { return bright; }
-void settings_bright(int pct) { bright = pct < 10 ? 10 : pct > 100 ? 100 : pct, bright_changed = true; }
+void settings_bright(int pct)
+{
+    bright = pct < 10 ? 10 : pct > 100 ? 100 : pct;
+    bright_changed = true;
+}
 
 void settings_save(void)
 {
-    nvs_handle_t h;
-    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
+    ui_lock();
     uint8_t feat = 0;
     for (int f = 0; f < PIP_F_COUNT && f < 8; f++) feat |= (uint8_t)(pip_feature_on(f) << f);
-    nvs_set_i16(h, "power", (int16_t)pip_power_after());
+    int16_t power = pip_power_after();
+    uint8_t brightness = bright, eco = pip_eco_on();
+    ui_unlock();
+    nvs_handle_t h;
+    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_i16(h, "power", power);
     nvs_set_u8(h, "feat", feat);
-    nvs_set_u8(h, "bright", (uint8_t)bright);
-    nvs_set_u8(h, "eco", pip_eco_on());
-    nvs_set_i8(h, "privacy", (int8_t)phone_privacy());
+    nvs_set_u8(h, "bright", brightness);
+    nvs_set_u8(h, "eco", eco);
     nvs_commit(h);
     nvs_close(h);
 }
 
-static void profile_save(void)
+bool settings_profile_save(const profile_t *snapshot)
 {
     nvs_handle_t h;
-    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_blob(h, "profile", &profile, sizeof profile) == ESP_OK) nvs_commit(h);
+    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_blob(h, "profile", snapshot, sizeof *snapshot);
+    if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
+    return err == ESP_OK;
 }
 
 static void settings_load(void)
@@ -125,35 +152,43 @@ static void settings_load(void)
     if (nvs_open("keypet", NVS_READONLY, &h) == ESP_OK) {
         int16_t power;
         uint8_t feat, b, eco;
-        size_t n = sizeof profile;
+        profile_t saved_profile;
+        size_t n = sizeof saved_profile;
         if (nvs_get_i16(h, "power", &power) == ESP_OK) pip_power(power);
         if (nvs_get_u8(h, "feat", &feat) == ESP_OK)
             for (int f = 0; f < PIP_F_COUNT && f < 8; f++) pip_feature(f, feat >> f & 1);
         if (nvs_get_u8(h, "bright", &b) == ESP_OK) bright = b < 10 ? 10 : b > 100 ? 100 : b;
         if (nvs_get_u8(h, "eco", &eco) == ESP_OK) pip_eco(eco);
-        if (nvs_get_blob(h, "profile", &profile, &n) != ESP_OK || n != sizeof profile) n = 0; /* a size of its own: the defaults stay */
+        if (nvs_get_blob(h, "profile", &saved_profile, &n) == ESP_OK && n == sizeof saved_profile) {
+            saved_profile.first[sizeof saved_profile.first - 1] = 0;
+            saved_profile.last[sizeof saved_profile.last - 1] = 0;
+            saved_profile.org[sizeof saved_profile.org - 1] = 0;
+            for (int i = 0; i < PROFILE_LINKS; i++) {
+                profile_link_t *l = &saved_profile.link[i];
+                l->service[sizeof l->service - 1] = 0;
+                l->handle[sizeof l->handle - 1] = 0;
+                l->url[sizeof l->url - 1] = 0;
+            }
+            profile = saved_profile;
+        }
         nvs_close(h);
     }
-    profile_on_change(profile_save);
 }
 
-static void theme_keep(void)
+static void theme_keep(int v)
 {
-    int v = theme_index();
     if (v == theme_saved) return;
     nvs_handle_t h;
     if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_i8(h, "theme", (int8_t)v) == ESP_OK) nvs_commit(h), theme_saved = v;
+    if (nvs_set_i8(h, "theme", (int8_t)v) == ESP_OK && nvs_commit(h) == ESP_OK) theme_saved = v;
     nvs_close(h);
 }
 
-static void pet_save(void)
+static void pet_save(const pet_t *state)
 {
     nvs_handle_t h;
-    size_t n;
-    const void *p = pip_pet_state(&n);
     if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_blob(h, "pet", p, n) == ESP_OK) nvs_commit(h);
+    if (nvs_set_blob(h, "pet", state, sizeof *state) == ESP_OK) nvs_commit(h);
     nvs_close(h);
 }
 
@@ -172,15 +207,18 @@ static const struct { int src; float sign; } AXIS[3] = {{1, -1}, {0, 1}, {2, 1}}
 
 static i2c_master_dev_handle_t qmi;
 static float stream_rows_per_ms, te_wait_ms, stream_mb_s;
-static volatile int frames_sent;
+static atomic_uint frames_sent;
 static int64_t render_start;
 static float render_ms; /* LVGL's own drawing, without waiting for the panel */ /* frames that reached the panel, for the status line */
 static float refr_ms; /* LVGL refresh time, see refr_cb */
-static volatile int panel_want = 100, panel_lit = 100; /* the screen: 0 off (asleep), 25 dimmed, 100; the panel task applies it */
+static atomic_int panel_want = 100, panel_lit = 100; /* the screen: 0 off (asleep), 25 dimmed, 100; the panel task applies it */
 static float face_ms[3]; /* face draw: whole, this core's band, the worker's band (ms, smoothed) */
 static float refr_worst, face_worst; /* the slowest refresh and face draw since the last status line, ms */
 static const char *refr_worst_on = ""; /* the screen it was on */
 static volatile float face_last_worker_us;
+static TaskHandle_t audio_handle, mic_handle, lvgl_handle;
+static atomic_bool mic_requested = true;
+static void perf_log(const char *screen, int64_t interval, UBaseType_t ui, UBaseType_t audio, UBaseType_t ble);
 
 static esp_err_t qmi_write(uint8_t reg, uint8_t val)
 {
@@ -259,15 +297,15 @@ static bool pmu_init(i2c_master_bus_handle_t bus)
 
 static struct { int mv, pct; bool charging, usb; } bat = {.pct = -1};
 
-static void pmu_battery(void)
+static bool pmu_battery(void)
 {
     int s1 = pmu_get(AXP_STATUS1), s2 = pmu_get(AXP_STATUS2), pct = pmu_get(AXP_BAT_PERCENT);
     int vh = pmu_get(AXP_VBAT_H), vl = pmu_get(AXP_VBAT_H + 1);
-    if (s1 < 0) return;
+    if (s1 < 0) return false;
     bool present = s1 & 0x08, charging = s2 >= 0 && ((s2 >> 5) & 0x03) == 0x01;
     bat.pct = present && pct >= 0 && pct <= 100 ? pct : -1, bat.charging = charging, bat.usb = s1 & 0x20;
     bat.mv = present && vh >= 0 && vl >= 0 ? (vh & 0x3F) << 8 | vl : 0;
-    shell_battery(bat.pct, charging);
+    return true;
 }
 
 /* ---------- the battery log: a row a minute in flash, to measure what a charge lasts ----------
@@ -280,48 +318,87 @@ static void pmu_battery(void)
 typedef struct { uint32_t seq, up_s; uint16_t mv; uint8_t pct, flags, lit, tag[3]; } batrow_t; /* flags: 1 charging, 2 USB, 4 eco */
 _Static_assert(sizeof(batrow_t) == 16, "a flash slot");
 #define BATROW_OK(r) ((r).tag[0] == 'P' && (r).tag[1] == 'b' && (r).tag[2] == '1')
-static const esp_partition_t *batlog;
-static int batlog_next;
+static journal_t batlog = {.base = 192 * 1024, .sectors = 8};
+static SemaphoreHandle_t batlog_mutex;
+static batrow_t *bat_rows;
+static int bat_at, bat_n;
 static uint32_t batlog_seq;
+
+static void bat_push(const void *data, void *arg)
+{
+    (void)arg;
+    batrow_t row;
+    memcpy(&row, data, sizeof row);
+    bat_rows[bat_at] = row;
+    bat_at = (bat_at + 1) % BATLOG_SLOTS;
+    if (bat_n < BATLOG_SLOTS) bat_n++;
+    batlog_seq = row.seq + 1;
+}
 
 static void batlog_load(void)
 {
-    batlog = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
-    if (!batlog) return;
-    batrow_t r;
-    for (int i = 0; i < BATLOG_SLOTS; i++)
-        if (esp_partition_read(batlog, BATLOG_AT + i * 16, &r, 16) == ESP_OK && BATROW_OK(r) && r.seq >= batlog_seq)
-            batlog_seq = r.seq + 1, batlog_next = (i + 1) % BATLOG_SLOTS;
+    batlog.part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+    if (!batlog.part) return;
+    bat_rows = heap_caps_malloc(BATLOG_SLOTS * sizeof *bat_rows, MALLOC_CAP_SPIRAM);
+    if (!bat_rows) return;
+    batrow_t *all = heap_caps_malloc(BATLOG_SLOTS * sizeof *all, MALLOC_CAP_SPIRAM);
+    xSemaphoreTake(batlog_mutex, portMAX_DELAY);
+    if (all && esp_partition_read(batlog.part, BATLOG_AT, all, BATLOG_SLOTS * sizeof *all) == ESP_OK) {
+        int newest = -1;
+        for (int i = 0; i < BATLOG_SLOTS; i++)
+            if (BATROW_OK(all[i]) && (newest < 0 || (int32_t)(all[i].seq - all[newest].seq) > 0)) newest = i;
+        if (newest >= 0) {
+            for (int k = 1; k <= BATLOG_SLOTS; k++) {
+                const batrow_t *row = &all[(newest + k) % BATLOG_SLOTS];
+                if (BATROW_OK(*row)) bat_push(row, NULL);
+            }
+        }
+    }
+    free(all);
+    esp_err_t err = journal_load(&batlog, bat_push, NULL);
+    xSemaphoreGive(batlog_mutex);
+    if (err != ESP_OK) ESP_LOGW(TAG, "battery log load: %s", esp_err_to_name(err));
 }
 
-static void batlog_put(int lit_pct)
+static void batlog_put(int lit_pct, bool eco)
 {
-    if (!batlog || bat.pct < 0) return;
-    batrow_t r = {batlog_seq++, (uint32_t)(esp_timer_get_time() / 1000000), (uint16_t)bat.mv, (uint8_t)bat.pct,
-                  (uint8_t)(bat.charging | bat.usb << 1 | pip_eco_on() << 2), (uint8_t)lit_pct, {'P', 'b', '1'}};
-    if (batlog_next % 256 == 0) esp_partition_erase_range(batlog, BATLOG_AT + batlog_next * 16, 4096);
-    esp_partition_write(batlog, BATLOG_AT + batlog_next * 16, &r, 16);
-    batlog_next = (batlog_next + 1) % BATLOG_SLOTS;
+    if (!batlog.ready || bat.pct < 0) return;
+    xSemaphoreTake(batlog_mutex, portMAX_DELAY);
+    batrow_t r = {batlog_seq, (uint32_t)(esp_timer_get_time() / 1000000), (uint16_t)bat.mv, (uint8_t)bat.pct,
+                  (uint8_t)(bat.charging | bat.usb << 1 | eco << 2), (uint8_t)lit_pct, {'P', 'b', '1'}};
+    esp_err_t err = journal_append(&batlog, &r);
+    if (err == ESP_OK) bat_push(&r, NULL);
+    xSemaphoreGive(batlog_mutex);
+    if (err != ESP_OK) ESP_LOGW(TAG, "battery log write: %s", esp_err_to_name(err));
 }
 
 void batlog_dump(void (*out)(const char *))
 {
-    char b[64];
-    batrow_t r;
-    for (int k = 0; batlog && k < BATLOG_SLOTS; k++) { /* oldest first: from the slot after the newest, round the ring */
-        int i = (batlog_next + k) % BATLOG_SLOTS;
-        if (esp_partition_read(batlog, BATLOG_AT + i * 16, &r, 16) != ESP_OK || !BATROW_OK(r)) continue;
-        snprintf(b, sizeof b, "@B %lu %lu %u %u %u %u\n", (unsigned long)r.seq, (unsigned long)r.up_s, r.mv, r.pct, r.flags, r.lit);
+    batrow_t *snapshot = heap_caps_malloc(BATLOG_SLOTS * sizeof *snapshot, MALLOC_CAP_SPIRAM);
+    if (!snapshot) { out("@E battery-memory\n"); return; }
+    xSemaphoreTake(batlog_mutex, portMAX_DELAY);
+    int n = bat_n;
+    for (int k = 0; k < n; k++) snapshot[k] = bat_rows[(bat_at - n + k + BATLOG_SLOTS) % BATLOG_SLOTS];
+    xSemaphoreGive(batlog_mutex);
+    for (int k = 0; k < n; k++) {
+        char b[64];
+        const batrow_t *r = &snapshot[k];
+        snprintf(b, sizeof b, "@B %lu %lu %u %u %u %u\n", (unsigned long)r->seq, (unsigned long)r->up_s, r->mv, r->pct, r->flags, r->lit);
         out(b);
-        if (k % 32 == 31) vTaskDelay(1); /* let the USB drain */
+        if (k % 32 == 31) vTaskDelay(1);
     }
+    free(snapshot);
     out("@B end\n");
 }
 
-void batlog_clear(void)
+bool batlog_clear(void)
 {
-    if (batlog) esp_partition_erase_range(batlog, BATLOG_AT, BATLOG_SECTORS * 4096);
-    batlog_next = 0;
+    xSemaphoreTake(batlog_mutex, portMAX_DELAY);
+    esp_err_t err = batlog.ready ? esp_partition_erase_range(batlog.part, BATLOG_AT, BATLOG_SECTORS * 4096) : ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK) err = journal_clear(&batlog);
+    if (err == ESP_OK) bat_at = bat_n = 0;
+    xSemaphoreGive(batlog_mutex);
+    return err == ESP_OK;
 }
 
 static bool pmu_pwr_pressed(void)
@@ -362,27 +439,50 @@ static void pm_lit(bool lit)
     ESP_LOGI(TAG, "chip %s", lit ? "awake" : "sleeping between wakeups");
 }
 
+static void IRAM_ATTR boot_edge(void *arg)
+{
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR((TaskHandle_t)arg, &woken);
+    if (woken) portYIELD_FROM_ISR();
+}
+
+static void wake_audio(void)
+{
+    if (audio_handle) xTaskNotifyGive(audio_handle);
+}
+
 static void sensors_task(void *arg)
 {
     bool imu = qmi_init(bsp_i2c_get_handle());
     bool power = pmu_init(bsp_i2c_get_handle());
     if (!power) ESP_LOGW(TAG, "AXP2101 not answering: no battery level, no PWR key");
     int64_t last_bat = 0, last_batlog = esp_timer_get_time();
-    int lit = 0, ticks = 0;
+    int64_t lit_us = 0;
     bool ble_off = false, lit_held = true;
-    batlog_load();
-    gpio_config_t io = {.pin_bit_mask = 1ULL << BOOT_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
-    gpio_config(&io);
+    gpio_config_t io = {.pin_bit_mask = 1ULL << BOOT_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE,
+                        .intr_type = GPIO_INTR_ANYEDGE};
+    ESP_ERROR_CHECK(gpio_config(&io));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(BOOT_GPIO, boot_edge, xTaskGetCurrentTaskHandle()));
+    gpio_wakeup_enable(BOOT_GPIO, GPIO_INTR_LOW_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
     int64_t last = esp_timer_get_time(), last_log = last, last_save = last;
     int boot_prev = 1;
     float mic_peak = 0;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(20));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(panel_want ? 20 : 50));
         int64_t now = esp_timer_get_time();
         float dt = (now - last) / 1e6f, a[3], g[3];
+        if (panel_want) lit_us += now - last;
         last = now;
         int boot = gpio_get_level(BOOT_GPIO);
         bool have_a = imu && qmi_read(a, g), pwr = power && pmu_pwr_pressed();
+        bool battery = false;
+        if (power && now - last_bat >= 2000000) {
+            last_bat = now;
+            battery = pmu_battery();
+        }
+        bool save = now - last_save >= SAVE_EVERY_S * 1000000LL;
+        pet_t snapshot;
 
         ui_lock();
         static bool real_time;
@@ -395,38 +495,61 @@ static void sensors_task(void *arg)
         if (have_a) shell_imu(a[0], a[1], a[2], dt), shell_gyro(g[0], g[1], g[2], dt);
         if (mic_db() > mic_peak) mic_peak = mic_db();
         shell_time(pet_clock(), tz_min);
-        if (now - last_save > SAVE_EVERY_S * 1000000LL) last_save = now, pet_save();
+        if (save) {
+            size_t n;
+            snapshot = *(const pet_t *)pip_pet_state(&n);
+            last_save = now;
+        }
         /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
            (a long press is the PMU's own power off) */
         if (boot_prev && !boot) shell_button(PIP_BTN_BOOT);
         if (!boot_prev && boot) shell_button_up(PIP_BTN_BOOT); /* let go: the remote scrolls while it is held */
         if (pwr) shell_button(PIP_BTN_PWR);
-        if (power && now - last_bat > 2000000) last_bat = now, pmu_battery();
-        theme_keep();
+        if (battery) shell_battery(bat.pct, bat.charging);
+        int theme = theme_index();
+        const char *screen = shell_where();
         pip_info_t in;
         pip_get_info(&in);
         panel_want = pip_display_level();
-        bool quiet = pip_eco_on() && !panel_want; /* saving energy: Bluetooth sleeps with the screen */
+        bool eco = pip_eco_on();
+        bool want_mic = panel_want && (pip_mic_wanted() || !strcmp(screen, "noise"));
+        bool quiet = eco && !panel_want; /* saving energy: Bluetooth sleeps with the screen */
         ui_unlock();
+        if (atomic_exchange(&mic_requested, want_mic) != want_mic && mic_handle) xTaskNotifyGive(mic_handle);
         boot_prev = boot;
         if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
-        if (lit_held != (panel_want > 0)) lit_held = panel_want > 0, pm_lit(lit_held);
-        lit += panel_want > 0, ticks++;
-        if (now - last_batlog > 60000000) last_batlog = now, batlog_put(lit * 100 / ticks), lit = ticks = 0;
+        if (lit_held != (panel_want > 0)) {
+            lit_held = panel_want > 0;
+            pm_lit(lit_held);
+            wake_audio();
+        }
+        if (save) pet_save(&snapshot);
+        theme_keep(theme);
+        privacy_keep();
+        if (now - last_batlog >= 60000000) {
+            batlog_put((int)(lit_us * 100 / (now - last_batlog)), eco);
+            last_batlog = now;
+            lit_us = 0;
+        }
 
         if (now - last_log > 5000000) {
+            perf_log(screen, now - last_log,
+                     lvgl_handle ? uxTaskGetStackHighWaterMark(lvgl_handle) : 0,
+                     audio_handle ? uxTaskGetStackHighWaterMark(audio_handle) : 0,
+                     ble_stack_min());
             last_log = now;
             char note[96]; /* the developer HUD's last line: what only the board knows */
             snprintf(note, sizeof note, "озу %u К · psram %.1f М · лицо %.0f мс", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                      heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0f, face_ms[0]);
+            ui_lock();
             pip_dev_note(note);
+            ui_unlock();
             ESP_LOGI(TAG, "mood=%s reaction=%s steps=%d face=%.1f ms refresh=%.1f ms accel=(%.2f %.2f %.2f) free psram=%u internal=%u",
                      in.mood, in.reaction, in.steps, in.frame_ms, refr_ms, have_a ? a[0] : 0, have_a ? a[1] : 0,
                      have_a ? a[2] : 0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
             ESP_LOGI(TAG, "face draw %.1f ms on two cores (bands %.1f / %.1f ms), battery %s %d mV%s%s", face_ms[0], face_ms[1], face_ms[2],
                      shell_battery_text(), bat.mv, bat.usb ? ", USB" : "", pip_eco_on() ? ", eco" : "");
-            ESP_LOGI(TAG, "screen %s: %d frames/s to the panel, render %.1f ms", shell_where(), frames_sent / 5, render_ms);
-            frames_sent = 0;
+            ESP_LOGI(TAG, "screen %s: %d frames/s to the panel, render %.1f ms", screen, atomic_exchange(&frames_sent, 0) / 5, render_ms);
             ESP_LOGI(TAG, "panel: TE wait %.1f ms (in parallel), stream %.0f rows/ms (%.1f MB/s)", te_wait_ms, stream_rows_per_ms, stream_mb_s);
             /* the averages above hide a single slow frame: the worst of the last 5 s, and what was on */
             const char *wm, *wr;
@@ -454,27 +577,32 @@ static void mic_task(void *arg)
 {
     esp_codec_dev_handle_t mic = bsp_audio_codec_microphone_init();
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
-    if (!mic || esp_codec_dev_open(mic, &fs) != ESP_CODEC_DEV_OK) {
-        ESP_LOGW(TAG, "microphone init failed: no noise meter, no blowing");
+    if (!mic) {
+        ESP_LOGW(TAG, "microphone init failed");
+        mic_handle = NULL;
         vTaskDelete(NULL);
+        return;
     }
-    esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
     static int16_t buf[AUDIO_RATE / 50];
-    bool open = true;
-    for (int k = 0;; k++) {
-        if (k % 25 == 0) { /* twice a second: does anyone listen? (Pip's breath and bangs, the noise meter) */
-            ui_lock();
-            bool want = pip_mic_wanted() || !strcmp(shell_where(), "noise");
-            ui_unlock();
-            if (want != open) {
-                if (want) open = esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK, esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
-                else esp_codec_dev_close(mic), mic_stop(), open = false;
-                ESP_LOGI(TAG, "microphone %s", open ? "on" : "off");
+    bool open = false;
+    for (;;) {
+        if (!mic_requested) {
+            if (open) {
+                esp_codec_dev_close(mic);
+                mic_stop();
+                open = false;
+                wake_audio();
             }
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
         }
-        if (!open) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
+        if (!open) {
+            open = esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK;
+            if (!open) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500)); continue; }
+            esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
+        }
         if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
-        else vTaskDelay(pdMS_TO_TICKS(20));
+        else ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20));
     }
 }
 
@@ -482,25 +610,29 @@ static void audio_task(void *arg)
 {
     esp_codec_dev_handle_t spk = bsp_audio_codec_speaker_init();
     if (!spk) {
-        ESP_LOGW(TAG, "speaker init failed, Pip stays silent");
+        ESP_LOGW(TAG, "speaker init failed");
+        audio_handle = NULL;
         vTaskDelete(NULL);
+        return;
     }
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
-    esp_codec_dev_open(spk, &fs);
-    esp_codec_dev_set_out_vol(spk, 70);
-    xTaskCreate(mic_task, "mic", 3072, NULL, 4, NULL); /* after the speaker: it set up the I2S both share */
+    bool open = esp_codec_dev_open(spk, &fs) == ESP_CODEC_DEV_OK;
+    if (open) esp_codec_dev_set_out_vol(spk, 70);
+    xTaskCreate(mic_task, "mic", 3072, NULL, 4, &mic_handle);
     static int16_t buf[256];
-    bool open = true;
     for (;;) {
         if (!voice_busy()) {
-            /* an open I2S keeps the chip awake: shut it while dark and silent (and the mic, sharing it, is shut) */
             if (open && !panel_want && !mic_on()) esp_codec_dev_close(spk), open = false;
-            vTaskDelay(pdMS_TO_TICKS(20));
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
-        if (!open) open = true, esp_codec_dev_open(spk, &fs), esp_codec_dev_set_out_vol(spk, 70);
+        if (!open) {
+            open = esp_codec_dev_open(spk, &fs) == ESP_CODEC_DEV_OK;
+            if (open) esp_codec_dev_set_out_vol(spk, 70);
+        }
         voice_render(buf, 256);
-        esp_codec_dev_write(spk, buf, sizeof buf);
+        if (open) esp_codec_dev_write(spk, buf, sizeof buf);
+        else vTaskDelay(pdMS_TO_TICKS(16));
     }
 }
 
@@ -521,13 +653,83 @@ static esp_lcd_panel_handle_t lcd_panel;
 static esp_lcd_touch_handle_t lcd_touch;
 static SemaphoreHandle_t te_sem, chunk_free, ui_mutex, stream_req, flushed;
 static uint8_t *chunk_buf[2]; /* internal DMA buffers the rows go out through, allocated once */
-static lv_area_t box, dirty = {0, LCD_H, LCD_W - 1, -1}; /* the rows to send, the rows changed so far */
-static const uint16_t *frame;
+static lv_area_t box, dirty = {LCD_W, LCD_H, -1, -1}; /* the rows to send, the rows changed so far */
+static const uint8_t *frame;
+static uint32_t frame_stride;
+static uint32_t dirty_pixels, frame_pixels;
+static const char *frame_screen;
+static atomic_bool panel_retry;
+static portMUX_TYPE stats_mux = portMUX_INITIALIZER_UNLOCKED;
+#define FRAME_BUCKETS 201
+static struct {
+    uint32_t buckets[FRAME_BUCKETS], count, pixels, sent, errors, early;
+    int64_t last_flush, scene_start;
+    const char *scene;
+    uint32_t mutex_wait, mutex_held;
+} perf;
+static int64_t mutex_since;
+static unsigned mutex_depth;
 static lv_display_t *disp_flushing;
 /* stream_rows_per_ms must stay well above the scan's ~28 rows/ms */
 
-void ui_lock(void) { xSemaphoreTakeRecursive(ui_mutex, portMAX_DELAY); }
-void ui_unlock(void) { xSemaphoreGiveRecursive(ui_mutex); }
+void ui_lock(void)
+{
+    int64_t start = esp_timer_get_time();
+    xSemaphoreTakeRecursive(ui_mutex, portMAX_DELAY);
+    if (mutex_depth++ == 0) {
+        mutex_since = esp_timer_get_time();
+        uint32_t wait = (uint32_t)(mutex_since - start);
+        portENTER_CRITICAL(&stats_mux);
+        if (wait > perf.mutex_wait) perf.mutex_wait = wait;
+        portEXIT_CRITICAL(&stats_mux);
+    }
+}
+
+void ui_unlock(void)
+{
+    if (--mutex_depth == 0) {
+        uint32_t held = (uint32_t)(esp_timer_get_time() - mutex_since);
+        portENTER_CRITICAL(&stats_mux);
+        if (held > perf.mutex_held) perf.mutex_held = held;
+        portEXIT_CRITICAL(&stats_mux);
+    }
+    xSemaphoreGiveRecursive(ui_mutex);
+}
+
+static unsigned frame_percentile(const uint32_t *buckets, unsigned pct)
+{
+    uint32_t samples = 0;
+    for (unsigned i = 0; i < FRAME_BUCKETS; i++) samples += buckets[i];
+    if (!samples) return 0;
+    uint32_t rank = (samples * pct + 99) / 100;
+    for (unsigned i = 0; i < FRAME_BUCKETS; i++) {
+        if (buckets[i] >= rank) return i;
+        rank -= buckets[i];
+    }
+    return FRAME_BUCKETS - 1;
+}
+
+static void perf_log(const char *screen, int64_t interval, UBaseType_t ui, UBaseType_t audio, UBaseType_t ble)
+{
+    uint32_t buckets[FRAME_BUCKETS], n, pixels, sent, errors, early, wait, held;
+    portENTER_CRITICAL(&stats_mux);
+    memcpy(buckets, perf.buckets, sizeof buckets);
+    memset(perf.buckets, 0, sizeof perf.buckets);
+    n = perf.count; pixels = perf.pixels; sent = perf.sent; errors = perf.errors; early = perf.early;
+    if (n && perf.scene) screen = perf.scene;
+    if (perf.scene_start) interval = esp_timer_get_time() - perf.scene_start;
+    perf.scene_start = 0;
+    wait = perf.mutex_wait; held = perf.mutex_held;
+    perf.count = perf.pixels = perf.sent = perf.errors = perf.early = perf.mutex_wait = perf.mutex_held = 0;
+    portEXIT_CRITICAL(&stats_mux);
+    ESP_LOGI(TAG, "perf %s fps=%.1f frame p50=%u p95=%u ms pixels=%" PRIu32 "/%" PRIu32 " spi_err=%" PRIu32
+             " te_timeout=%" PRIu32 " UI wait/hold max=%.1f/%.1f ms heap_min=%u dma_max=%u stack_min ui/audio/ble=%u/%u/%u",
+             screen, interval > 0 ? n * 1000000.0f / interval : 0, frame_percentile(buckets, 50),
+             frame_percentile(buckets, 95), pixels, sent, errors, early, wait / 1000.0f, held / 1000.0f,
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL),
+             (unsigned)ui, (unsigned)audio, (unsigned)ble);
+}
 
 static void brightness(int percent) /* the CO5300's 0x51, as the BSP sends it */
 {
@@ -554,14 +756,22 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
     /* direct mode, drawn byte-swapped as the panel wants it: px is the whole frame. Collect the changed rows and,
        when the frame is complete, hand them to the panel task; LVGL may not draw into the frame again until they
        are out (flush_ready comes from there), but the face can render the next frame meanwhile. */
+    dirty_pixels += lv_area_get_size(a);
+    if (a->x1 < dirty.x1) dirty.x1 = a->x1;
+    if (a->x2 > dirty.x2) dirty.x2 = a->x2;
     if (a->y1 < dirty.y1) dirty.y1 = a->y1;
     if (a->y2 > dirty.y2) dirty.y2 = a->y2;
     if (!lv_display_flush_is_last(d)) { lv_display_flush_ready(d); return; }
     render_ms += ((esp_timer_get_time() - render_start) / 1000.0f - render_ms) * 0.1f;
-    box = (lv_area_t){0, dirty.y1 & ~1, LCD_W - 1, dirty.y2 | 1}; /* whole rows: contiguous in the frame */
+    box = (lv_area_t){dirty.x1 & ~1, dirty.y1 & ~1, dirty.x2 | 1, dirty.y2 | 1};
+    if (box.x2 >= LCD_W) box.x2 = LCD_W - 1;
     if (box.y2 >= LCD_H) box.y2 = LCD_H - 1;
-    dirty = (lv_area_t){0, LCD_H, LCD_W - 1, -1};
-    frame = (const uint16_t *)px, disp_flushing = d;
+    dirty = (lv_area_t){LCD_W, LCD_H, -1, -1};
+    frame = px;
+    frame_pixels = dirty_pixels;
+    dirty_pixels = 0;
+    disp_flushing = d;
+    frame_screen = shell_where();
     xSemaphoreTake(flushed, 0); /* a "done" left over from a flush nobody waited for */
     xSemaphoreGive(stream_req);
 }
@@ -569,22 +779,49 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 /* One address window for the rows, then the pixels in chunks: copied from the PSRAM frame into one internal
    buffer while the other goes out by DMA (RAMWR, then "memory write continue"). No allocation per frame: the SPI
    driver's own bounce buffers came from the little internal RAM left with BLE on and slowed the stream. */
-static void rows_out(int y1, int y2, const uint16_t *src)
+static esp_err_t rows_out(const lv_area_t *r, const uint8_t *src)
 {
-    const int x1 = 6, x2 = LCD_W - 1 + 6; /* the panel's column offset, as the BSP sets it */
-    uint8_t ca[4] = {x1 >> 8, x1 & 0xFF, x2 >> 8, x2 & 0xFF}, ra[4] = {y1 >> 8, y1 & 0xFF, y2 >> 8, y2 & 0xFF};
-    esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x2A << 8, ca, 4);
-    esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x2B << 8, ra, 4);
-    size_t total = (size_t)(y2 - y1 + 1) * LCD_W * 2, off = 0;
+    const int x1 = r->x1 + 6, x2 = r->x2 + 6;
+    uint8_t ca[4] = {x1 >> 8, x1 & 0xFF, x2 >> 8, x2 & 0xFF};
+    uint8_t ra[4] = {r->y1 >> 8, r->y1 & 0xFF, r->y2 >> 8, r->y2 & 0xFF};
+    esp_err_t err = esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x2A << 8, ca, 4);
+    if (err == ESP_OK) err = esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x2B << 8, ra, 4);
+    if (err != ESP_OK) return err;
+
+    size_t row_bytes = (size_t)lv_area_get_width(r) * 2;
+    size_t total = row_bytes * lv_area_get_height(r), off = 0;
+    src += r->y1 * frame_stride + r->x1 * 2;
     for (int n = 0; off < total; n ^= 1) {
         size_t len = total - off < LCD_CHUNK ? total - off : LCD_CHUNK;
-        if (xSemaphoreTake(chunk_free, pdMS_TO_TICKS(100)) != pdTRUE) break; /* a lost frame beats a frozen screen */
-        memcpy(chunk_buf[n], (const uint8_t *)src + off, len);
-        esp_lcd_panel_io_tx_color(lcd_io, 0x32 << 24 | (off ? 0x3C : 0x2C) << 8, chunk_buf[n], len);
+        if (!xSemaphoreTake(chunk_free, pdMS_TO_TICKS(100))) {
+            err = ESP_ERR_TIMEOUT;
+            break;
+        }
+        if (row_bytes == frame_stride) memcpy(chunk_buf[n], src + off, len);
+        else {
+            for (size_t copied = 0; copied < len;) {
+                size_t at = off + copied, col = at % row_bytes;
+                size_t part = row_bytes - col < len - copied ? row_bytes - col : len - copied;
+                memcpy(chunk_buf[n] + copied, src + at / row_bytes * frame_stride + col, part);
+                copied += part;
+            }
+        }
+        err = esp_lcd_panel_io_tx_color(lcd_io, 0x32 << 24 | (off ? 0x3C : 0x2C) << 8, chunk_buf[n], len);
+        if (err != ESP_OK) {
+            xSemaphoreGive(chunk_free);
+            break;
+        }
         off += len;
     }
-    for (int k = 0; k < 2; k++) xSemaphoreTake(chunk_free, pdMS_TO_TICKS(100)); /* all out */
+    /* Each queued DMA transaction owns its permit until its completion callback. */
+    for (int k = 0; k < 2; k++) {
+        if (!xSemaphoreTake(chunk_free, pdMS_TO_TICKS(200))) {
+            ESP_LOGE(TAG, "panel DMA stopped completing; resetting SPI via restart");
+            esp_restart();
+        }
+    }
     for (int k = 0; k < 2; k++) xSemaphoreGive(chunk_free);
+    return err;
 }
 
 /* sends the changed rows: on the next blanking, in one go (one address window, the SPI driver streams the rest).
@@ -594,8 +831,7 @@ static void panel_task(void *arg)
 {
     for (;;) {
         bool req = xSemaphoreTake(stream_req, pdMS_TO_TICKS(50)) == pdTRUE;
-        if (panel_want != panel_lit || bright_changed) { /* on or off: from here, so nothing else talks to the panel meanwhile */
-            bright_changed = false;
+        if (atomic_exchange(&bright_changed, false) || panel_want != panel_lit) { /* on or off: from here, so nothing else talks to the panel meanwhile */
             int was = panel_lit;
             panel_lit = panel_want;
             if (!panel_lit) brightness(0), esp_lcd_panel_disp_on_off(lcd_panel, false);
@@ -608,17 +844,40 @@ static void panel_task(void *arg)
         if (!req) continue;
         int64_t t0 = esp_timer_get_time();
         xSemaphoreTake(te_sem, 0);                 /* an old pulse does not count */
-        xSemaphoreTake(te_sem, pdMS_TO_TICKS(25)); /* go on regardless if TE ever stops */
+        bool te = xSemaphoreTake(te_sem, pdMS_TO_TICKS(25)) == pdTRUE;
         int64_t t1 = esp_timer_get_time();
         lv_area_t r = box;
-        frames_sent++;
-        rows_out(r.y1, r.y2, frame + r.y1 * LCD_W);
+        esp_err_t err = rows_out(&r, frame);
         int64_t t2 = esp_timer_get_time();
+        uint32_t pixels = lv_area_get_size(&r);
+        portENTER_CRITICAL(&stats_mux);
+        if (!perf.scene || strcmp(perf.scene, frame_screen)) {
+            perf.scene = frame_screen;
+            perf.scene_start = t2;
+            perf.last_flush = 0;
+            perf.count = perf.sent = perf.pixels = perf.early = perf.errors = 0;
+            memset(perf.buckets, 0, sizeof perf.buckets);
+        }
+        perf.early += !te;
+        if (err == ESP_OK) {
+            int64_t elapsed = perf.last_flush ? (t2 - perf.last_flush) / 1000 : 0;
+            if (elapsed && elapsed < 1000) perf.buckets[elapsed < FRAME_BUCKETS ? elapsed : FRAME_BUCKETS - 1]++;
+            perf.last_flush = t2;
+            perf.count++;
+            perf.sent += pixels;
+            perf.pixels += frame_pixels;
+        } else perf.errors++;
+        portEXIT_CRITICAL(&stats_mux);
+        if (err == ESP_OK) frames_sent++;
+        else {
+            ESP_LOGW(TAG, "panel flush: %s", esp_err_to_name(err));
+            atomic_store(&panel_retry, true);
+        }
         lv_display_flush_ready(disp_flushing);
         xSemaphoreGive(flushed);
         te_wait_ms += ((t1 - t0) / 1000.0f - te_wait_ms) * 0.1f;
-        if (t2 > t1) stream_rows_per_ms += ((r.y2 - r.y1 + 1) * 1000.0f / (t2 - t1) - stream_rows_per_ms) * 0.1f;
-        if (t2 > t1) stream_mb_s += ((float)LCD_W * (r.y2 - r.y1 + 1) * 2 / (t2 - t1) - stream_mb_s) * 0.1f;
+        if (t2 > t1) stream_rows_per_ms += (lv_area_get_height(&r) * 1000.0f / (t2 - t1) - stream_rows_per_ms) * 0.1f;
+        if (t2 > t1) stream_mb_s += (pixels * 2.0f / (t2 - t1) - stream_mb_s) * 0.1f;
     }
 }
 
@@ -626,7 +885,7 @@ static void panel_task(void *arg)
 static void flush_wait(lv_display_t *d)
 {
     (void)d;
-    xSemaphoreTake(flushed, pdMS_TO_TICKS(200)); /* given by the panel task right after flush_ready */
+    xSemaphoreTake(flushed, portMAX_DELAY); /* given by the panel task right after flush_ready */
 }
 
 #define MENU_DEMO 0 /* 1: a pretend finger scrolls the menu after boot, to time it (bring-up bench) */
@@ -658,6 +917,7 @@ static void lvgl_task(void *arg)
 {
     for (;;) {
         ui_lock();
+        if (panel_lit && atomic_exchange(&panel_retry, false)) lv_obj_invalidate(lv_screen_active());
         uint32_t wait = lv_timer_handler();
         ui_unlock();
         /* Pip's tick asks every 4 ms; dark, nothing is drawn, so 20 times a second lets the chip sleep between */
@@ -709,7 +969,8 @@ static lv_display_t *display_start(void)
     lv_init();
     lv_tick_set_cb(tick_ms);
     lv_display_t *disp = lv_display_create(LCD_W, LCD_H);
-    size_t fb_size = LCD_W * LCD_H * 2;
+    frame_stride = lv_draw_buf_width_to_stride(LCD_W, LV_COLOR_FORMAT_RGB565_SWAPPED);
+    size_t fb_size = frame_stride * LCD_H;
     void *fb = heap_caps_aligned_alloc(64, fb_size, MALLOC_CAP_SPIRAM);
     assert(fb);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_RGB565_SWAPPED); /* big-endian, as the panel takes it */
@@ -799,6 +1060,7 @@ static void refr_cb(lv_event_t *e)
 
 void app_main(void)
 {
+    debug_usb_init();
     pm_start();
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -813,7 +1075,6 @@ void app_main(void)
     xTaskCreatePinnedToCore(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0);
     face_start = face_start_bg;
     lv_display_t *disp = display_start();
-    brightness(bright);
     pm_keep_pins(); /* after the drivers set them up */
     i2c_scan(bsp_i2c_get_handle());
 
@@ -822,6 +1083,7 @@ void app_main(void)
     theme_load(); /* before the UI is built in it */
     privacy_load();
     settings_load();
+    settings_bright(bright);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_RENDER_START, NULL);
@@ -834,11 +1096,15 @@ void app_main(void)
     shell_button(PIP_BTN_PWR); /* into the menu */
 #endif
     ui_unlock();
-    xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, NULL, 0); /* core 0; the face worker has core 1 */
+    xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, &lvgl_handle, 0); /* core 0; the face worker has core 1 */
 
     voice_init(AUDIO_RATE);
+    batlog_mutex = xSemaphoreCreateMutex();
+    configASSERT(batlog_mutex);
+    voice_on_sound(wake_audio);
+    xTaskCreate(audio_task, "audio", 4096, NULL, 6, &audio_handle);
     xTaskCreate(sensors_task, "sensors", 4096, NULL, 5, NULL);
-    xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL);
+    batlog_load();
     ble_start();
     debug_start();
 }

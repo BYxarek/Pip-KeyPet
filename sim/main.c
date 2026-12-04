@@ -13,6 +13,7 @@
                  T<hours>       jump the wall clock (the run starts at 2026-10-10 12:00 UTC)
                  F / G          feed / play
                  o<app>         open an app (clock, care, qr, timer, torch, ball, notify, music, camera)
+                 I<url>         change the second Quick QR link (empty clears it)
                  P / B          top (PWR) / bottom (BOOT) side button; B<s> holds the bottom one s seconds
                  Y              next menu style (honeycomb, carousel, list)
                  H<n>           theme: 0 Тишина, 1 Приборка, 2 Apple, 3 Диагностика
@@ -29,6 +30,7 @@
 #include "lvgl.h"
 #include "pet.h"
 #include "pip.h"
+#include "profile.h"
 #include "shell.h"
 #include "theme.h"
 #include "voice.h"
@@ -113,6 +115,12 @@ static void run_event(const char *ev)
     else if (ev[0] == 'U') pip_wake_up();
     else if (ev[0] == 'D') pip_dev(atoi(ev + 1) != 0); /* D1: developer mode on */
     else if (ev[0] == 'o') shell_open(ev + 1);
+    else if (ev[0] == 'I') {
+        profile_link_t *link = &profile.link[1];
+        snprintf(link->url, sizeof link->url, "%s", ev + 1);
+        profile_changed();
+        apps_profile_changed();
+    }
     else if (ev[0] == 'B') { /* pressed, and let go now or after B<s> seconds */
         shell_button(PIP_BTN_BOOT);
         if ((boot_hold = (float)atof(ev + 1)) <= 0) shell_button_up(PIP_BTN_BOOT);

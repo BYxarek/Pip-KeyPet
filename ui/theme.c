@@ -258,9 +258,16 @@ static lv_obj_t *curtain;
 static void curtain_exec(void *o, int32_t v) { lv_obj_set_y(o, v); }
 static void curtain_done(lv_anim_t *a) { lv_obj_delete(a->var); curtain = NULL; }
 
+void th_cancel_wipe(void)
+{
+    if (!curtain) return;
+    lv_obj_delete(curtain); /* its animation goes with it */
+    curtain = NULL;
+}
+
 void th_wipe(lv_obj_t *scr, uint32_t bg)
 {
-    if (curtain) lv_obj_delete(curtain); /* its animation goes with it */
+    th_cancel_wipe();
     lv_screen_load(scr);
     /* a curtain the new screen's colour, lifted downward: its top edge is the scan line */
     curtain = lv_obj_create(lv_layer_top());

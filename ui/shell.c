@@ -547,10 +547,12 @@ static void go(lv_obj_t *scr, lv_screen_load_anim_t anim, uint32_t ms, bool dele
     if (delete_old && old != scr) lv_obj_delete_async(old);
 }
 
-static void show_menu(lv_screen_load_anim_t anim)
+static void show_menu(void)
 {
+    th_cancel_wipe();
     layout();
-    go(sh.menu_scr, anim, 250, false);
+    /* A fade, slide or scan redraws most of the display before the menu is fully visible. */
+    lv_screen_load(sh.menu_scr);
 }
 
 /* ---------- apps ---------- */
@@ -575,7 +577,7 @@ static void open_app(int i)
 {
     if (sh.style == MENU_LIST && group_owner(i)) { /* the list turns into the group */
         group_enter(apps[i].id, 0);
-        if (lv_screen_active() != sh.menu_scr) show_menu(LV_SCREEN_LOAD_ANIM_FADE_IN);
+        if (lv_screen_active() != sh.menu_scr) show_menu();
         return;
     }
     lv_obj_t *old = sh.open >= 0 ? sh.app_scr : NULL; /* jumping from one app straight into another */
@@ -616,8 +618,8 @@ static void back_to_menu(void)
         while (lo > app_count && apps[lo - 1].group && !strcmp(apps[lo - 1].group, group)) lo--;
         group_enter(group, i - lo);
     }
-    layout();
-    go(sh.menu_scr, LV_SCREEN_LOAD_ANIM_MOVE_BOTTOM, 250, true); /* the app's screen goes when the slide is done */
+    show_menu();
+    lv_obj_delete_async(sh.app_scr);
 }
 
 /* ---------- navigation ---------- */
@@ -646,7 +648,7 @@ void shell_set_theme(int theme)
     if (app) { /* picked inside the Style app: land in the restyled menu at once, then drop the app's screen.
                   (A fade plus a delayed delete raced: restyling blocks for a moment, both timers came due together and
                   the screen was freed while the fade still used it - LVGL then spun on a dead object.) */
-        lv_screen_load(sh.menu_scr);
+        show_menu();
         lv_obj_delete_async(app);
     }
 }
@@ -686,7 +688,7 @@ void shell_button(int id)
     if (phone_button(id)) return; /* a call, the pairing or a banner answers first */
     lv_obj_t *now = lv_screen_active();
     if (now == sh.pip_scr) {
-        if (id == PIP_BTN_PWR) show_menu(LV_SCREEN_LOAD_ANIM_FADE_IN);
+        if (id == PIP_BTN_PWR) show_menu();
         else pip_meet();
     } else if (now == sh.menu_scr) {
         if (id == PIP_BTN_PWR) open_app(sh.style == MENU_HONEYCOMB ? hex_focus() : sh.style == MENU_LIST ? sh.lo + list_middle() : car_middle());
@@ -699,9 +701,8 @@ void shell_button(int id)
 
 static void from_pip(int dir)
 {
-    show_menu(sh.style == MENU_HONEYCOMB ? LV_SCREEN_LOAD_ANIM_FADE_IN
-              : dir < 0                  ? LV_SCREEN_LOAD_ANIM_MOVE_LEFT
-                                         : LV_SCREEN_LOAD_ANIM_MOVE_RIGHT);
+    (void)dir;
+    show_menu();
 }
 
 void shell_time(int64_t unix_s, int tz_min)

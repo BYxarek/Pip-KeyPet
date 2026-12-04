@@ -13,6 +13,8 @@
    neither notifications nor music is a computer too, and a computer once seen is known by its address.
    Everything the UI sees goes through phone.h, like the simulator's fake phone. */
 #include "board.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_random.h"
@@ -96,6 +98,8 @@ static void ui_link_pair(void *a) { phone_link(PHONE_PAIRING, *(uint32_t *)a); }
 static struct { uint32_t uid; uint8_t category; bool quiet; } q[Q_MAX]; /* waiting for their attributes */
 static int q_n;
 static bool fetching;
+static struct ble_npl_callout fetch_deadline;
+static uintptr_t fetch_generation;
 static uint8_t ds_buf[800];
 static int ds_len;
 
@@ -113,14 +117,43 @@ static const char *app_name(const char *bundle) /* the apps people have; anythin
     return dot ? dot + 1 : bundle;
 }
 
+static void ancs_fetch(void);
+
+static void ancs_finish(void)
+{
+    ble_npl_callout_stop(&fetch_deadline);
+    fetching = false;
+    ds_len = 0;
+    if (q_n) memmove(q, q + 1, sizeof q[0] * --q_n);
+}
+
+static void ancs_timeout(struct ble_npl_event *ev)
+{
+    (void)ev;
+    if (!fetching) return;
+    ancs_finish();
+    ancs_fetch();
+}
+
+static int ancs_written(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg)
+{
+    (void)attr;
+    if (fetching && conn == b.conn && (uintptr_t)arg == fetch_generation && err->status) {
+        ancs_finish();
+        ancs_fetch();
+    }
+    return 0;
+}
+
 static void ancs_fetch(void)
 {
     if (fetching || !q_n || !b.cp || !b.ready) return;
-    /* Get Notification Attributes: app id, title (64), message (480), date */
     uint8_t cmd[] = {0, 0, 0, 0, 0, 0, 1, 64, 0, 3, 480 & 255, 480 >> 8, 5};
     memcpy(&cmd[1], &q[0].uid, 4);
-    fetching = true, ds_len = 0;
-    if (ble_gattc_write_flat(b.conn, b.cp, cmd, sizeof cmd, NULL, NULL)) fetching = false;
+    fetching = true;
+    ds_len = 0;
+    ble_npl_callout_reset(&fetch_deadline, ble_npl_time_ms_to_ticks32(2500));
+    ble_gattc_write_flat(b.conn, b.cp, cmd, sizeof cmd, ancs_written, (void *)++fetch_generation);
 }
 
 typedef struct { uint32_t uid; uint8_t category; bool quiet; char app[64], title[66], text[482], date[20]; } note_t;
@@ -140,16 +173,25 @@ static void ui_note(void *a)
 
 static void ancs_data(const uint8_t *d, int len) /* Data Source: replies may span notifications */
 {
-    if (ds_len + len > (int)sizeof ds_buf) ds_len = 0;
+    if (!fetching || !q_n || !len) return;
+    if (!ds_len && d[0] != 0) return;
+    if (ds_len + len > (int)sizeof ds_buf) {
+        ancs_finish();
+        ancs_fetch();
+        return;
+    }
     memcpy(ds_buf + ds_len, d, len);
     ds_len += len;
     if (ds_len < 5 || ds_buf[0] != 0) return;
     static note_t n;
     memset(&n, 0, sizeof n);
     memcpy(&n.uid, ds_buf + 1, 4);
+    if (q[0].uid != n.uid) { ds_len = 0; return; }
+    static const uint8_t expected[] = {0, 1, 3, 5};
     int pos = 5, got = 0;
     while (got < 4 && pos + 3 <= ds_len) {
         int id = ds_buf[pos], alen = ds_buf[pos + 1] | ds_buf[pos + 2] << 8;
+        if (id != expected[got]) { ancs_finish(); ancs_fetch(); return; }
         if (pos + 3 + alen > ds_len) return; /* the rest is still coming */
         char *dst = id == 0 ? n.app : id == 1 ? n.title : id == 3 ? n.text : id == 5 ? n.date : NULL;
         size_t cap = id == 0 ? sizeof n.app : id == 1 ? sizeof n.title : id == 3 ? sizeof n.text : sizeof n.date;
@@ -162,12 +204,10 @@ static void ancs_data(const uint8_t *d, int len) /* Data Source: replies may spa
         pos += 3 + alen, got++;
     }
     if (got < 4) return;
-    ds_len = 0, fetching = false;
-    if (q_n && q[0].uid == n.uid) {
-        n.category = q[0].category, n.quiet = q[0].quiet;
-        memmove(&q[0], &q[1], sizeof q[0] * --q_n);
-        ui(ui_note, &n);
-    }
+    n.category = q[0].category;
+    n.quiet = q[0].quiet;
+    ancs_finish();
+    ui(ui_note, &n);
     ancs_fetch();
 }
 
@@ -667,7 +707,8 @@ static void phone_take(uint16_t conn)
         return;
     }
     b = (typeof(b)){.own_addr = b.own_addr, .conn = conn, .connected = true};
-    q_n = 0, fetching = false;
+    ble_npl_callout_stop(&fetch_deadline);
+    q_n = ds_len = 0, fetching = false;
     ESP_LOGI(TAG, "connected");
     ble_gattc_exchange_mtu(b.conn, NULL, NULL);
     ble_gap_security_initiate(b.conn); /* bonded: just encrypts; new: the pairing dialog on the phone */
@@ -690,7 +731,8 @@ static void decide(uint16_t c, int cat)
     if (!slot) { ESP_LOGW(TAG, "a second phone: left alone"); return; }
     if (c != b.conn) {
         b = (typeof(b)){.own_addr = b.own_addr, .conn = c, .connected = true};
-        q_n = 0, fetching = false;
+        ble_npl_callout_stop(&fetch_deadline);
+        q_n = ds_len = 0, fetching = false;
         ble_gattc_exchange_mtu(c, NULL, NULL);
         advertise();
     }
@@ -742,6 +784,8 @@ static int on_who_early(uint16_t conn, const struct ble_gatt_error *err, struct 
     return 0;
 }
 
+static debug_line_t dbg_input;
+
 static int dbg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return 0;
@@ -749,17 +793,22 @@ static int dbg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     if (conn == pending2) pending2 = BLE_HS_CONN_HANDLE_NONE;
     if (dbg_conn != conn) {
         dbg_conn = conn;
+        dbg_input = (debug_line_t){0};
         ESP_LOGI(TAG, "debug page connected");
         advertise();
     }
-    static char line[200];
-    static int len;
-    uint8_t d[200];
+    uint8_t d[DEBUG_LINE_CAP];
     uint16_t n = 0;
-    ble_hs_mbuf_to_flat(ctxt->om, d, sizeof d, &n);
+    if (ble_hs_mbuf_to_flat(ctxt->om, d, sizeof d, &n)) {
+        dbg_input = (debug_line_t){0};
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
     for (int i = 0; i < n; i++) {
-        if (d[i] == '\n') line[len] = 0, debug_line(line), len = 0;
-        else if (len < (int)sizeof line - 1) line[len++] = (char)d[i];
+        if (debug_line_byte(&dbg_input, d[i])) {
+            bool queued = debug_line(&dbg_input);
+            dbg_input.overflow = false;
+            if (!queued) return BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
     }
     return 0;
 }
@@ -772,7 +821,8 @@ void ble_debug_send(const char *s, int n) /* notifications as big as the link al
     if (c == BLE_HS_CONN_HANDLE_NONE) return;
     int mtu = ble_att_mtu(c) - 3;
     if (mtu < 20) mtu = 20;
-    for (int at = 0; at < n;) {
+    int64_t deadline = esp_timer_get_time() + 500000;
+    for (int at = 0; at < n && c == dbg_conn && esp_timer_get_time() < deadline;) {
         int k = n - at < mtu ? n - at : mtu;
         struct os_mbuf *om = ble_hs_mbuf_from_flat(s + at, (uint16_t)k);
         int rc = om ? ble_gatts_notify_custom(c, dbg_tx, om) : BLE_HS_ENOMEM;
@@ -803,6 +853,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         if (e->disconnect.conn.conn_handle == dbg_conn) {
             dbg_conn = BLE_HS_CONN_HANDLE_NONE;
+            dbg_input = (debug_line_t){0};
             ESP_LOGI(TAG, "debug page left");
             advertise();
             break;
@@ -816,6 +867,10 @@ static int gap_event(struct ble_gap_event *e, void *arg)
             advertise();
             break;
         }
+        if (e->disconnect.conn.conn_handle != b.conn) { advertise(); break; }
+        ble_npl_callout_stop(&fetch_deadline);
+        q_n = ds_len = 0;
+        fetching = false;
         ESP_LOGI(TAG, "disconnected (%d)", e->disconnect.reason);
         b.connected = false, b.conn = BLE_HS_CONN_HANDLE_NONE;
         ui(ui_link_off, NULL);
@@ -860,6 +915,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         return BLE_GAP_REPEAT_PAIRING_RETRY;
     }
     case BLE_GAP_EVENT_NOTIFY_RX: {
+        if (e->notify_rx.conn_handle != b.conn) break;
         uint8_t d[256];
         uint16_t n = 0;
         ble_hs_mbuf_to_flat(e->notify_rx.om, d, sizeof d, &n);
@@ -974,9 +1030,17 @@ static void on_sync(void)
     ESP_LOGI(TAG, "advertising as Pip");
 }
 
+static TaskHandle_t host_handle;
+unsigned ble_stack_min(void)
+{
+    return host_handle ? uxTaskGetStackHighWaterMark(host_handle) : 0;
+}
+
 static void host_task(void *arg)
 {
+    host_handle = xTaskGetCurrentTaskHandle();
     nimble_port_run();
+    host_handle = NULL;
     nimble_port_freertos_deinit();
 }
 
@@ -993,6 +1057,7 @@ void ble_start(void)
     uuid(&DBG_RX, "50495044-4247-4B45-5950-455400000002");
     uuid(&DBG_TX, "50495044-4247-4B45-5950-455400000003");
     if (nimble_port_init() != ESP_OK) { ESP_LOGE(TAG, "NimBLE did not start"); return; }
+    ble_npl_callout_init(&fetch_deadline, nimble_port_get_dflt_eventq(), ancs_timeout, NULL);
     ble_npl_callout_init(&again, nimble_port_get_dflt_eventq(), look_again, NULL);
     ble_npl_callout_init(&claim, nimble_port_get_dflt_eventq(), claim_phone, NULL);
     ble_hs_cfg.sync_cb = on_sync;

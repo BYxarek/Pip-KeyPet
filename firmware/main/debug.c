@@ -10,8 +10,11 @@
                 pool <great> <good> <meh> | set <knob> <v> | feat <f> <0|1> | eco <0|1> | bat [clear] | demo <s> [i ...] | hist | names | tune
                 open <app> | home | btn <0|1> | meet | feed | play | sleep | wake | rare [mood] | game <0 won|1 lost|2 record> */
 #include "board.h"
+#include "journal.h"
+#include "esp_log.h"
 #include "esp_pm.h"
 #include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
@@ -26,7 +29,7 @@
 #include "phone.h"
 #include "shell.h"
 #include "theme.h"
-#include "shell.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,57 +46,77 @@ static int hist_n, hist_at;
    enters it (once every ~4 h: no wear to speak of). After a restart the newest 24 h come back in order. */
 #define RING_SECTORS 6
 #define RING_SLOTS (RING_SECTORS * 4096 / 16)
-static const esp_partition_t *ring;
-static int ring_next;
+static journal_t history = {.base = 128 * 1024, .sectors = 12};
+
+static void hist_push(const void *row, void *arg)
+{
+    (void)arg;
+    memcpy(&hist[hist_at], row, sizeof *hist);
+    hist_at = (hist_at + 1) % HIST_N;
+    if (hist_n < HIST_N) hist_n++;
+}
 
 static void hist_load(void)
 {
-    if (!(ring = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage"))) return;
+    history.part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+    hist = heap_caps_calloc(HIST_N, sizeof *hist, MALLOC_CAP_SPIRAM);
+    if (!hist || !history.part) return;
     hist_t *all = heap_caps_malloc(RING_SLOTS * sizeof *all, MALLOC_CAP_SPIRAM);
-    if (!all || esp_partition_read(ring, 0, all, RING_SLOTS * sizeof *all) != ESP_OK) { free(all); return; }
-    int newest = -1;
-    for (int i = 0; i < RING_SLOTS; i++)
-        if (HIST_TAG(all[i]) && all[i].t > 1735689600 && (newest < 0 || all[i].t > all[newest].t)) newest = i;
-    ring_next = newest < 0 ? 0 : (newest + 1) % RING_SLOTS;
-    /* the slots before the newest, oldest first, as long as time runs forward */
-    int n = 0, start = newest;
-    while (newest >= 0 && n + 1 < HIST_N) {
-        int prev = (start - 1 + RING_SLOTS) % RING_SLOTS;
-        if (n + 1 >= RING_SLOTS || !HIST_TAG(all[prev]) || all[prev].t <= 1735689600 || all[prev].t >= all[start].t) break;
-        start = prev, n++;
+    if (all && esp_partition_read(history.part, 0, all, RING_SLOTS * sizeof *all) == ESP_OK) {
+        int newest = -1;
+        for (int i = 0; i < RING_SLOTS; i++)
+            if (HIST_TAG(all[i]) && all[i].t > 1735689600 && (newest < 0 || all[i].t > all[newest].t)) newest = i;
+        if (newest >= 0) {
+            for (int k = 1; k <= RING_SLOTS; k++) {
+                const hist_t *row = &all[(newest + k) % RING_SLOTS];
+                if (HIST_TAG(*row) && row->t > 1735689600) hist_push(row, NULL);
+            }
+        }
     }
-    if (newest >= 0 && (hist = heap_caps_calloc(HIST_N, sizeof *hist, MALLOC_CAP_SPIRAM)))
-        for (int k = 0; k <= n; k++) hist[hist_n++] = all[(start + k) % RING_SLOTS], hist_at = hist_n % HIST_N;
     free(all);
+    esp_err_t err = journal_load(&history, hist_push, NULL);
+    if (err != ESP_OK) ESP_LOGW("debug", "history load: %s", esp_err_to_name(err));
 }
 
-static void ring_put(const hist_t *h)
-{
-    if (!ring || h->t <= 1735689600) return; /* no real time yet: nothing worth keeping */
-    if (ring_next % 256 == 0) esp_partition_erase_range(ring, (size_t)ring_next * 16, 4096);
-    esp_partition_write(ring, (size_t)ring_next * 16, h, sizeof *h);
-    ring_next = (ring_next + 1) % RING_SLOTS;
-}
 static int demo_s, demo_list[PIP_MOOD_COUNT], demo_n, demo_k;
 static int64_t demo_next;
 
+static profile_t *profile_buf;
 static QueueHandle_t ble_lines; /* commands from the BLE link, run here rather than in the BLE host task */
 
 static void put(const char *s) /* to USB, and to the page over Bluetooth when it is there */
 {
-    fputs(s, stdout), fflush(stdout);
+    if (usb_serial_jtag_is_connected()) {
+        flockfile(stdout);
+        clearerr(stdout);
+        fputs(s, stdout);
+        fflush(stdout);
+        funlockfile(stdout);
+    }
     if (ble_debug_on()) ble_debug_send(s, (int)strlen(s));
 }
 
-void debug_line(char *line)
+bool debug_line(const debug_line_t *line)
 {
-    char l[160];
-    snprintf(l, sizeof l, "%s", line);
-    if (ble_lines) xQueueSend(ble_lines, l, 0);
+    return ble_lines && xQueueSend(ble_lines, line, 0) == pdTRUE;
+}
+
+bool debug_line_byte(debug_line_t *line, uint8_t c)
+{
+    if (c == '\n') {
+        if (line->len && line->text[line->len - 1] == '\r') line->len--;
+        line->text[line->len] = 0;
+        line->len = 0;
+        return true;
+    }
+    if (!c || line->len == sizeof line->text - 1) line->overflow = true;
+    if (!line->overflow) line->text[line->len++] = (char)c;
+    return false;
 }
 
 static void status(void)
 {
+    ui_lock();
     pip_info_t in;
     pip_get_info(&in);
     pet_t *p = pip_pet();
@@ -117,25 +140,29 @@ static void status(void)
              p->after_mood, p->after_why, (long long)(p->after_until - p->last), p->rare_mood, (long long)(p->rare_at - p->last),
              p->unseen, p->stride, (long long)(p->woke_at ? p->last - p->woke_at : -1), p->pool, p->hold,
              (long long)(p->hold >= 0 ? p->last - p->hold_since : 0), fw, fw_mood, fw_react);
+    ui_unlock();
     put(b);
 }
 
 static void hist_add(void)
 {
-    if (!hist && !(hist = heap_caps_calloc(HIST_N, sizeof *hist, MALLOC_CAP_SPIRAM))) return;
+    if (!hist) return;
+    ui_lock();
     pip_info_t in;
     pip_get_info(&in);
     pet_t *p = pip_pet();
     pet_why_t w;
     pet_mood_why(p, tz_min, &w);
-    hist_t *h = &hist[hist_at];
-    *h = (hist_t){(int32_t)time(NULL), (uint8_t)pip_find_mood(in.mood), {0}, (uint8_t)(w.kind * 16 + w.which),
+    hist_t row = (hist_t){(int32_t)time(NULL), (uint8_t)pip_find_mood(in.mood), {0}, (uint8_t)(w.kind * 16 + w.which),
                   (int8_t)(p->day_mood * 100), (int8_t)(pet_valence(p) * 100), p->asleep, {'P', 'h'}};
     const float n[5] = {p->food, p->energy, p->fun, p->love, p->walk};
-    for (int i = 0; i < 5; i++) h->need[i] = (uint8_t)(n[i] * 255);
-    ring_put(h);
-    hist_at = (hist_at + 1) % HIST_N;
-    if (hist_n < HIST_N) hist_n++;
+    for (int i = 0; i < 5; i++) row.need[i] = (uint8_t)(n[i] * 255);
+    ui_unlock();
+    hist_push(&row, NULL);
+    if (history.ready) {
+        esp_err_t err = journal_append(&history, &row);
+        if (err != ESP_OK) ESP_LOGW("debug", "history write: %s", esp_err_to_name(err));
+    }
 }
 
 static void hist_dump(void)
@@ -179,68 +206,115 @@ static void tune(void)
 
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
-static void json_str(char *b, size_t n, const char *s) /* a JSON string, quoted, with " and \\ escaped */
+typedef struct { char *buf; size_t len, cap; bool failed; } json_buf_t;
+
+static void append(json_buf_t *b, const char *fmt, ...)
 {
-    size_t k = 0;
-    if (k + 1 < n) b[k++] = '"';
-    for (; *s && k + 3 < n; s++) {
-        if (*s == '"' || *s == '\\') b[k++] = '\\';
-        b[k++] = *s;
-    }
-    if (k + 1 < n) b[k++] = '"';
-    b[k] = 0;
+    if (b->failed) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b->buf + b->len, b->cap - b->len, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= b->cap - b->len) b->failed = true;
+    else b->len += (size_t)n;
 }
 
-static void config(void) /* @C: everything the settings page shows */
+static void json_str(json_buf_t *b, const char *s, size_t max)
 {
-    static char b[1600], t[260];
-    int n = snprintf(b, sizeof b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"feat\":[",
-                     esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(), theme_index(),
-                     phone_privacy());
-    for (int f = 0; f < PIP_F_COUNT; f++) n += snprintf(b + n, sizeof b - n, "%s%d", f ? "," : "", pip_feature_on(f));
-    const char *names[3] = {profile.first, profile.last, profile.org}, *keys[3] = {"first", "last", "org"};
-    n += snprintf(b + n, sizeof b - n, "]");
-    for (int i = 0; i < 3; i++) json_str(t, sizeof t, names[i]), n += snprintf(b + n, sizeof b - n, ",\"%s\":%s", keys[i], t);
-    n += snprintf(b + n, sizeof b - n, ",\"links\":[");
+    append(b, "\"");
+    for (size_t i = 0; i < max && s[i] && !b->failed; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20) append(b, "\\u%04x", c);
+        else if (c == '"' || c == '\\') append(b, "\\%c", c);
+        else append(b, "%c", c);
+    }
+    append(b, "\"");
+}
+
+#define JSON_FIELD(b, field) json_str(b, field, sizeof(field))
+
+static void config(void)
+{
+    const size_t cap = 256 + 6 * sizeof(profile_t);
+    char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    if (!buf || !profile_buf) { free(buf); put("@E config-memory\n"); return; }
+    json_buf_t b = {buf, 0, cap, false};
+    ui_lock();
+    profile_t *snapshot = profile_buf;
+    *snapshot = profile;
+    append(&b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"feat\":[",
+           esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(),
+           theme_index(), phone_privacy());
+    for (int f = 0; f < PIP_F_COUNT; f++) append(&b, "%s%d", f ? "," : "", pip_feature_on(f));
+    ui_unlock();
+    append(&b, "],\"first\":"); JSON_FIELD(&b, snapshot->first);
+    append(&b, ",\"last\":"); JSON_FIELD(&b, snapshot->last);
+    append(&b, ",\"org\":"); JSON_FIELD(&b, snapshot->org);
+    append(&b, ",\"links\":[");
     for (int i = 0; i < PROFILE_LINKS; i++) {
-        const profile_link_t *l = &profile.link[i];
-        n += snprintf(b + n, sizeof b - n, "%s[", i ? "," : "");
-        json_str(t, sizeof t, l->service), n += snprintf(b + n, sizeof b - n, "%s,", t);
-        json_str(t, sizeof t, l->handle), n += snprintf(b + n, sizeof b - n, "%s,", t);
-        json_str(t, sizeof t, l->url), n += snprintf(b + n, sizeof b - n, "%s]", t);
+        const profile_link_t *l = &snapshot->link[i];
+        append(&b, "%s[", i ? "," : ""); JSON_FIELD(&b, l->service);
+        append(&b, ","); JSON_FIELD(&b, l->handle);
+        append(&b, ","); JSON_FIELD(&b, l->url);
+        append(&b, "]");
     }
-    snprintf(b + n, sizeof b - n, "]}\n");
-    put(b);
+    append(&b, "]}\n");
+    put(b.failed ? "@E config-size\n" : buf);
+    free(buf);
 }
 
-static void field(char *dst, size_t n, char **s) /* the next "|"-separated field of *s */
+static bool field(char *dst, size_t cap, char **s, bool last)
 {
-    char *e = strchr(*s, '|');
-    if (e) *e = 0;
-    snprintf(dst, n, "%s", *s);
-    *s = e ? e + 1 : *s + strlen(*s);
+    char *end = strchr(*s, '|');
+    if (last == (end != NULL)) return false;
+    size_t n = end ? (size_t)(end - *s) : strlen(*s);
+    if (n >= cap) return false;
+    memcpy(dst, *s, n);
+    dst[n] = 0;
+    *s += n + !last;
+    return true;
 }
 
-static void command(char *line)
+static void profile_command(char *line)
 {
-    /* the profile, with spaces in it: name first|last|org, link i service|handle|url (an empty url clears it) */
-    if (!strncmp(line, "name ", 5) || !strncmp(line, "link ", 5)) {
-        char *s = line + 5;
-        ui_lock();
-        if (line[0] == 'n') {
-            field(profile.first, sizeof profile.first, &s), field(profile.last, sizeof profile.last, &s), field(profile.org, sizeof profile.org, &s);
-        } else {
-            int i = atoi(s);
-            char *sp = strchr(s, ' ');
-            if (i >= 0 && i < PROFILE_LINKS) {
-                profile_link_t *l = &profile.link[i];
-                s = sp ? sp + 1 : s + strlen(s);
-                field(l->service, sizeof l->service, &s), field(l->handle, sizeof l->handle, &s), field(l->url, sizeof l->url, &s);
-            }
+    profile_t *next = profile_buf;
+    if (!next) { put("@E config-memory\n"); return; }
+    ui_lock();
+    *next = profile;
+    ui_unlock();
+    char *s = line + 5;
+    bool ok;
+    if (line[0] == 'n') {
+        ok = field(next->first, sizeof next->first, &s, false) &&
+             field(next->last, sizeof next->last, &s, false) &&
+             field(next->org, sizeof next->org, &s, true);
+    } else {
+        if (s[0] < '0' || s[0] >= '0' + PROFILE_LINKS || s[1] != ' ') {
+            put("@E profile-index\n");
+            return;
         }
-        profile_changed();
-        ui_unlock();
-        config();
+        profile_link_t *l = &next->link[s[0] - '0'];
+        s += 2;
+        ok = field(l->service, sizeof l->service, &s, false) &&
+             field(l->handle, sizeof l->handle, &s, false) &&
+             field(l->url, sizeof l->url, &s, true);
+    }
+    if (!ok) { put("@E profile-fields\n"); return; }
+    if (!settings_profile_save(next)) { put("@E profile-storage\n"); return; }
+    ui_lock();
+    profile = *next;
+    profile_changed();
+    apps_profile_changed();
+    ui_unlock();
+    config();
+}
+
+static void command(debug_line_t *input)
+{
+    if (input->overflow) { put("@E command-size\n"); return; }
+    char *line = input->text;
+    if (!strncmp(line, "name ", 5) || !strncmp(line, "link ", 5)) {
+        profile_command(line);
         return;
     }
     char *arg[20];
@@ -255,7 +329,7 @@ static void command(char *line)
     if (!strcmp(c, "tune")) { tune(); return; }
     if (!strcmp(c, "config")) { config(); return; }
     if (!strcmp(c, "pm")) { esp_pm_dump_locks(stdout); return; } /* who keeps the chip awake */
-    if (!strcmp(c, "bat")) { if (n > 1 && !strcmp(arg[1], "clear")) batlog_clear(); batlog_dump(put); return; }
+    if (!strcmp(c, "bat")) { if (n > 1 && !strcmp(arg[1], "clear") && !batlog_clear()) put("@E battery-clear\n"); else batlog_dump(put); return; }
     ui_lock();
     if (!strcmp(c, "mood") && n > 1) pip_set_mood((int)a1);
     else if (!strcmp(c, "auto")) pip_auto(true), demo_s = 0;
@@ -270,11 +344,11 @@ static void command(char *line)
     else if (!strcmp(c, "set") && n > 2 && pet_knob(arg[1])) *pet_knob(arg[1]) = a2;
     else if (!strcmp(c, "rare")) pet_rare_now(p, n > 1 ? pip_find_mood(arg[1]) : -1);
     else if (!strcmp(c, "game") && n > 1 && a1 >= 0 && a1 <= 2) pip_game((int)a1);
-    else if (!strcmp(c, "feat") && n > 2) pip_feature((int)a1, a2 != 0), settings_save();
-    else if (!strcmp(c, "power") && n > 1) pip_power((int)a1), settings_save();      /* seconds to sleep, 0 never */
-    else if (!strcmp(c, "eco") && n > 1) pip_eco(a1 != 0), settings_save();              /* energy saving */
-    else if (!strcmp(c, "bright") && n > 1) settings_bright((int)a1), settings_save(); /* % */
-    else if (!strcmp(c, "privacy") && n > 1) phone_set_privacy((int)a1), settings_save();
+    else if (!strcmp(c, "feat") && n > 2) pip_feature((int)a1, a2 != 0);
+    else if (!strcmp(c, "power") && n > 1) pip_power((int)a1);      /* seconds to sleep, 0 never */
+    else if (!strcmp(c, "eco") && n > 1) pip_eco(a1 != 0);              /* energy saving */
+    else if (!strcmp(c, "bright") && n > 1) settings_bright((int)a1); /* % */
+    else if (!strcmp(c, "privacy") && n > 1) phone_set_privacy((int)a1);
     else if (!strcmp(c, "theme") && n > 1) shell_set_theme((int)a1);                   /* kept by main.c theme_keep */
     else if (!strcmp(c, "demo")) {
         demo_s = (int)a1, demo_n = 0, demo_k = 0, demo_next = 0;
@@ -293,37 +367,49 @@ static void command(char *line)
     else if (!strcmp(c, "sleep")) pet_event(p, PET_SLEEP);
     else if (!strcmp(c, "wake")) pet_event(p, PET_WAKE);
     ui_unlock();
+    if ((!strcmp(c, "feat") && n > 2) ||
+        (n > 1 && (!strcmp(c, "power") || !strcmp(c, "eco") || !strcmp(c, "bright"))))
+        settings_save();
     if (!strcmp(c, "urge") || !strcmp(c, "pool") || !strcmp(c, "set")) tune();
 }
 
 static void debug_task(void *arg)
 {
     (void)arg;
-    usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
-    cfg.rx_buffer_size = 512;
-    ble_lines = xQueueCreateWithCaps(8, 160, MALLOC_CAP_SPIRAM); /* internal RAM is the scarce one */
+    ble_lines = xQueueCreateWithCaps(8, sizeof(debug_line_t), MALLOC_CAP_SPIRAM);
+    configASSERT(ble_lines);
+    profile_buf = heap_caps_malloc(sizeof *profile_buf, MALLOC_CAP_SPIRAM);
     hist_load();
-    if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) vTaskDelete(NULL);
-    static char line[200];
-    int len = 0;
+    static debug_line_t usb, ble;
     int64_t next_status = 0, next_hist = 0;
     for (;;) {
         uint8_t buf[64];
-        int r = usb_serial_jtag_read_bytes(buf, sizeof buf, pdMS_TO_TICKS(50));
+        bool usb_connected = usb_serial_jtag_is_connected();
+        if (!usb_connected) usb = (debug_line_t){0};
+        int r = usb_serial_jtag_read_bytes(buf, sizeof buf,
+                                         pdMS_TO_TICKS(usb_connected || ble_debug_on() ? 50 : 200));
         for (int i = 0; i < r; i++) {
-            if (buf[i] == '\n') line[len] = 0, command(line), len = 0;
-            else if (len < (int)sizeof line - 1) line[len++] = (char)buf[i];
+            if (debug_line_byte(&usb, buf[i])) {
+                command(&usb);
+                usb.overflow = false;
+            }
         }
-        char bl[160];
-        while (xQueueReceive(ble_lines, bl, 0)) command(bl);
+        while (xQueueReceive(ble_lines, &ble, 0)) command(&ble);
         int64_t now = esp_timer_get_time();
-        if (now >= next_status) next_status = now + 1000000, status();
-        if (now >= next_hist && time(NULL) > 1735689600) { next_hist = now + 60000000; ui_lock(), hist_add(), ui_unlock(); }
+        if ((usb_connected || ble_debug_on()) && now >= next_status) next_status = now + 1000000, status();
+        if (now >= next_hist && time(NULL) > 1735689600) { next_hist = now + 60000000; hist_add(); }
         if (demo_s && now >= demo_next) { /* the show: one mood after another */
             demo_next = now + (int64_t)demo_s * 1000000;
             ui_lock(), pip_set_mood(demo_list[demo_k++ % demo_n]), ui_unlock();
         }
     }
+}
+
+void debug_usb_init(void)
+{
+    usb_serial_jtag_driver_config_t cfg = {.rx_buffer_size = 512, .tx_buffer_size = 1024};
+    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&cfg));
+    usb_serial_jtag_vfs_use_driver();
 }
 
 void debug_start(void) { xTaskCreate(debug_task, "debug", 4096, NULL, 3, NULL); }

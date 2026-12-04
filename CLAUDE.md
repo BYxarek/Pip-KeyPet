@@ -9,10 +9,10 @@ over BLE. The owner speaks Russian: UI text, commit messages and replies are in 
 
 ## Three targets, one UI
 
-`ui/` is portable C + LVGL 9.5 and is compiled unchanged into:
+`ui/` is portable C + LVGL 9.6 and is compiled unchanged into:
 - **headless recorder** `pipsim` (sim/main.c) — deterministic runs to PNG/GIF/MP4, used for every visual check;
 - **web simulator** (sim/wasm.c → sim/web, Emscripten) — interactive, on a 3D model of the keychain;
-- **firmware** (firmware/main, ESP-IDF 5.5) — main.c is the board glue (display port, sensors, power, audio),
+- **firmware** (firmware/main, ESP-IDF 6.1.1) — main.c is the board glue (display port, sensors, power, audio),
   ble.c the iPhone link, debug.c the debug link.
 
 When adding a `ui/*.c` file, add it to both `sim/CMakeLists.txt` (`set(UI ...)`) and
@@ -28,8 +28,9 @@ python3 sim/check.py                                           # the smoke suite
 emcmake cmake -S sim -B build-web -G Ninja && cmake --build build-web       # web sim -> sim/web/pip.{js,wasm}
 python3 sim/serve.py                                           # web sim on :8466 (also .claude/launch.json "keypet-sim")
 
-firmware/flash.sh [secs]          # idf.py build + flash + print the log for N s (finds /dev/cu.usbmodem* itself)
-python firmware/serlog.py 20 [--reset]   # just the log (needs the IDF env: . ~/esp/esp-idf/export.sh)
+idf.py -C firmware build         # in an activated ESP-IDF 6.1.1 environment
+firmware/flash.sh [secs]         # macOS: build + flash + log (finds /dev/cu.usbmodem* itself)
+python firmware/serlog.py 20 [--reset]   # just the log (needs pyserial from the IDF environment)
 tools/pipdebug.sh                 # debug page http://localhost:8765 (USB, or the page's Bluetooth button in Chrome)
 ```
 
@@ -51,12 +52,14 @@ pet, settings, bonds - survives). Works as a plain file (`Pip-Windows.bat` / `Pi
 in Chrome/Edge) and from GitHub Pages. `docs/debug.html` is the developer page (USB/Bluetooth buttons, or served by
 `tools/pipdebug.py`). Board commands for settings: `name first|last|org`, `link i service|handle|url`, `power s`,
 `bright %`, `theme i`, `privacy i`, `feat i 0|1`, `eco 0|1`, `config` (answers `@C {json}`); all persisted by main.c in NVS.
-Dark screen = sleeping chip (always, not only eco): main.c releases its PM locks, the chip drops to 80 MHz and
-light-sleeps between wakeups (LVGL every 50 ms, the speaker's I2S closed); Bluetooth uses modem sleep on the main XTAL.
+The dark screen releases the CPU and light-sleep locks. The sensor task changes from 20 ms to 50 ms polling, the
+bottom key can wake it directly, and the audio tasks wait for notifications with the codecs closed. BLE uses modem
+sleep on the main XTAL.
 Light sleep isolates pins unless listed in `pm_keep_pins()`; with a USB host on the debug port it never light-sleeps.
-`pm` dumps who holds the chip awake. Energy saving (`pip_eco`): ≤20 fps, no tilt in the gaze, no breath/bang listening (main.c closes the mic when `pip_mic_wanted()`
-is false), BLE off the air while the screen sleeps (`ble_quiet`). `bat [clear]` dumps the battery log (`@B`, a row a minute
-in the `storage` partition at 64 KB) — the panel's dev tab saves it as CSV, for measuring what a charge lasts.
+`pm` dumps the sleep locks over USB Serial/JTAG. The console logs frame p50/p95, submitted pixels, SPI and TE
+errors, UI lock wait/hold, minimum heap, largest DMA block and stack high-water marks. Eco disables tilt and
+breath/bang listening and takes BLE off the air while the screen sleeps.
+`bat [clear]` dumps the minute-by-minute battery log (`@B`) using the journal at 192 KiB in `storage`.
 
 ## Architecture worth knowing before editing
 
@@ -98,7 +101,7 @@ In the sim the computer is `fakephone.c` too (event `X0/1/2`, `B<s>` holds the b
 `host=… nexts=… prevs=… clicks=… mx=… my=… scroll=… media=…`).
 
 **Board display port** (firmware/main/main.c): own LVGL port, DIRECT mode into one PSRAM frame buffer
-(RGB565_SWAPPED), flush waits for the panel's TE pulse and streams dirty rows in 8 KB DMA chunks at 80 MHz QSPI;
+(RGB565_SWAPPED), flush waits for the panel's TE pulse and streams a bounded rectangle in 8 KB DMA chunks at 80 MHz QSPI;
 LVGL on core 0, the face renderer splits rows across both cores (hot loops in IRAM, `-O2`). Pip's canvas is drawn in
 the panel's byte order (`face_t.swapped`), so LVGL copies it with a plain memcpy; pipsim's display is RGB565_SWAPPED
 too, so the sim runs the same paths. In `face.c` keep libm (`sinf`, `atan2f`, `sqrtf`, `fminf`…) out of per-pixel code:

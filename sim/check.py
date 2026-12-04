@@ -232,6 +232,17 @@ _, st = run(flick + " 1.2:d233,233 1.25:u 2:d233,150 2.05:m233,220 2.1:m233,300 
 ok &= check("swipe down in an app -> menu", st["screen"] == "menu", st)
 _, st = run("0.2:P 0.7:P", 1.2)
 ok &= check("top button: Pip -> menu -> the app in the middle", st["screen"] == "clock", st)
+for theme in (1, 3):
+    events = f"0.05:H{theme} 0.2:P"
+    first, st = run(events, 0.2)
+    settled, _ = run(events, 0.47)
+    ok &= check(f"theme {theme}: the first menu refresh shows the full menu",
+                st["screen"] == "menu" and first.tobytes() == settled.tobytes(), st)
+    events = f"0.05:H{theme} 0.2:oqr 0.3:B"
+    first, st = run(events, 0.3)
+    settled, _ = run(events, 0.5)  # before the terminal's cursor starts blinking
+    ok &= check(f"theme {theme}: returning during the app transition shows the full menu",
+                st["screen"] == "menu" and first.tobytes() == settled.tobytes(), st)
 _, st = run("0.2:oqr 0.6:B 1.2:B", 1.8)
 ok &= check("bottom button: app -> menu -> Pip", st["screen"] == "pip", st)
 _, st = run("0.3:B", 1.0)
@@ -445,6 +456,9 @@ try:
             ev += f" {t:.2f}:d330,240 {t + .03:.2f}:m230,240 {t + .06:.2f}:m120,240 {t + .09:.2f}:u"
 except ImportError:
     print("skip  QR scan check (no OpenCV)")
+
+_, st = run("0.1:H3 0.2:oqr 0.6:Ihttps://example.com 0.9:d330,240 0.93:m230,240 0.96:m120,240 1.0:u 1.1:I", 1.7)
+ok &= check("Quick QR refreshes safely as saved links are added and removed", st["screen"] == "qr", st)
 
 names = subprocess.run([sim, "--list"], check=True, capture_output=True, text=True).stdout.split()
 ok &= check(f"{len(names)} moods, all with a table entry", len(names) >= 40, names)

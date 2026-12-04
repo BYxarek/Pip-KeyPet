@@ -16,5 +16,4 @@ extern int profile_rev;             /* bumps on every change: Quick QR draws its
 int profile_links(void);            /* how many links there are */
 const profile_link_t *profile_link(int i); /* the i-th one that is there */
 int profile_brand(const char *url); /* BRAND_* from the address: t.me, instagram.com */
-void profile_changed(void);         /* call after editing profile: tells the host to keep it */
-void profile_on_change(void (*cb)(void));
+void profile_changed(void);
