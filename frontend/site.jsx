@@ -1,0 +1,156 @@
+import {useState} from 'react';
+import {Avatar} from '@astryxdesign/core/Avatar';
+import {Button} from '@astryxdesign/core/Button';
+import {Card} from '@astryxdesign/core/Card';
+import {Grid} from '@astryxdesign/core/Grid';
+import {Heading, Text} from '@astryxdesign/core/Text';
+import {HStack, VStack} from '@astryxdesign/core/Layout';
+import {Frame, Metrics, Navigation, Section} from './ui.jsx';
+import {Install} from './install.jsx';
+import {mount} from './mount.jsx';
+import {FEATS, startPanel} from './panel-runtime.js';
+import {fields, progress, FirmwareProgress, WireSelector, WireSlider, WireSwitch, WireText} from './wire.jsx';
+import {startPwa} from './pwa.js';
+import {Confirmation} from './confirmation.jsx';
+
+const pages = [['settings', 'Настройки'], ['flash', 'Прошивка'], ['dev', 'Диагностика']];
+const timeout = [[15,'15 секунд'], [30,'30 секунд'], [60,'1 минута'], [120,'2 минуты'], [300,'5 минут'], [0,'Никогда']];
+
+function Actions({children}) {
+  return <HStack gap={2} wrap="wrap">{children}</HStack>;
+}
+
+function Note({id, children}) {
+  return <Text as="p" id={id} type="supporting" aria-live="polite">{children}</Text>;
+}
+
+function Device() {
+  return <Grid columns={{minWidth: 340, max: 2}} gap={4}>
+    <Card variant="orange" padding={5}><VStack gap={4}>
+      <HStack gap={4} wrap="wrap" vAlign="center">
+        <Avatar src="./icons/pip-192.png" name="Пип" size={96}/>
+        <VStack gap={1}><Heading level={1} type="display-2">Мой Пип</Heading>
+          <Text id="state" aria-live="polite" type="supporting">Не подключён</Text>
+        </VStack>
+      </HStack>
+      <Metrics items={[[ 'Настроение', '—', 'mood'], ['Батарея', '—', 'bat'], ['Прошивка', '—', 'ver']]}/>
+    </VStack></Card>
+    <Section title="Подключение">
+      <Actions>
+        <Button id="usb" label="Подключить по USB" variant="primary"/>
+        <Button id="ble" label="Подключить по Bluetooth"/>
+      </Actions>
+      <form id="bridge-form">
+        <VStack gap={2}>
+          <WireText id="bridge-key" label="Ключ USB-шлюза" type="password"/>
+          <Button type="submit" label="Подключить через шлюз"/>
+        </VStack>
+      </form>
+    </Section>
+  </Grid>;
+}
+
+function Settings() {
+  return <VStack gap={4}>
+    <VStack gap={1}><Heading level={2}>Настройки брелока</Heading>
+      <Note id="needlink">Подключите Пипа, чтобы прочитать текущие настройки.</Note>
+    </VStack>
+    <Grid columns={{minWidth: 300, max: 2}} gap={4}>
+      <Section title="Экран и питание">
+        <WireSelector id="power" label="Время до сна" initial={30} options={timeout}/>
+        <WireSelector id="theme" label="Оформление" initial={1} options={[[1,'Приборка'],[3,'Диагностика']]}/>
+        <WireSlider id="bright" label="Яркость" min={10} max={100} step={5} initial={80} formatValue={n => n + '%'}/>
+        <WireSwitch id="eco" label="Энергосбережение" description="Во сне отключается Bluetooth. Уведомления придут после пробуждения."/>
+      </Section>
+      <Section title="Уведомления" description="Подключите iPhone в настройках Bluetooth и подтвердите код верхней кнопкой Пипа.">
+        <WireSelector id="privacy" label="Что видно на брелоке" initial={1} options={[[1,'Скрывать текст до открытия'],[0,'Показывать сразу'],[2,'Не показывать']]}/>
+        <Heading level={3}>Push от USB-шлюза</Heading>
+        <Note>Шлюз сообщает о заряде, потере связи и завершении прошивки.</Note>
+        <Actions>
+          <Button id="push-enable" label="Включить"/>
+          <Button id="push-test" label="Отправить тест"/>
+          <Button id="push-disable" label="Выключить" variant="ghost"/>
+        </Actions>
+        <Note id="push-status"/>
+      </Section>
+      <Section title="Бейдж">
+        <WireText id="first" label="Имя" placeholder="Твоё"/>
+        <WireText id="last" label="Фамилия" placeholder="Имя"/>
+        <WireText id="org" label="Подпись" placeholder="KeyPet"/>
+        <Card variant="muted"><VStack gap={0.5}>
+          <Text type="supporting">Предпросмотр бейджа</Text>
+          <Text weight="bold" id="pvFirst">Твоё</Text>
+          <Text weight="bold" id="pvLast">Имя</Text>
+          <Text type="supporting" id="pvOrg">KeyPet</Text>
+        </VStack></Card>
+        <Actions><Button id="saveName" label="Сохранить бейдж" variant="primary"/><Note id="savedName"/></Actions>
+      </Section>
+      <Section title="Реакции Пипа">
+        {FEATS.map(([id, label, note]) => <WireSwitch key={id} id={'f' + id} label={label} description={note}/>)}
+      </Section>
+    </Grid>
+    <Section title="Ссылки Quick QR" description="Пип показывает до четырёх QR-кодов. Переключайте их свайпом.">
+      <Grid columns={{minWidth: 240, max: 4}} gap={3}>
+        {[0, 1, 2, 3].map(i => <Card key={i} variant="muted"><VStack gap={2}>
+          <Heading level={3}>Ссылка {i + 1}</Heading>
+          <WireText id={'ls' + i} label="Название" placeholder="Telegram"/>
+          <WireText id={'lh' + i} label="Подпись" placeholder="@ник"/>
+          <WireText id={'lu' + i} label="Адрес" type="url" placeholder="https://t.me/ник"/>
+        </VStack></Card>)}
+      </Grid>
+      <Actions><Button id="saveLinks" label="Сохранить ссылки" variant="primary"/><Note id="savedLinks"/></Actions>
+    </Section>
+  </VStack>;
+}
+
+function Flash() {
+  const [help, setHelp] = useState(false);
+  return <Section title="Обновление прошивки">
+    <Note id="fwinfo"/>
+    <ol>
+      <li>Подключите Пипа кабелем USB-C с передачей данных.</li>
+      <li>Нажмите «Прошить». При прямом подключении выберите порт USB JTAG/serial.</li>
+      <li>Дождитесь окончания записи и перезагрузки брелока.</li>
+    </ol>
+    <Button id="flash" label="Прошить" variant="primary"/>
+    <FirmwareProgress/>
+    <Note id="flashState">Питомец, настройки и Bluetooth-сопряжения сохраняются.</Note>
+    <Button label="Помощь с подключением" variant="ghost" aria-expanded={help} aria-controls="flash-help"
+      onClick={() => setHelp(!help)}/>
+    <section id="flash-help" hidden={!help}><VStack gap={2}>
+      <Note>Попробуйте другой кабель или USB-порт. На Linux проверьте доступ пользователя к serial-порту.</Note>
+      <Note>Если запись не начинается, зажмите нижнюю кнопку, коротко нажмите верхнюю и отпустите нижнюю. Затем снова нажмите «Прошить».</Note>
+    </VStack></section>
+  </Section>;
+}
+
+function Developer() {
+  return <Grid columns={{minWidth: 280, max: 3}} gap={4}>
+    <Section title="Настроение" description="История и причины смены настроения, тесты реакций и регулировки.">
+      <Button id="openDebug" label="Открыть отладку" variant="primary"/>
+    </Section>
+    <Section title="Режим разработчика" description="Каркас глаз и области перерисовки на экране Пипа.">
+      <Actions><Button id="devOn" label="Включить"/><Button id="devOff" label="Выключить"/></Actions>
+    </Section>
+    <Section title="Журнал батареи" description="Пип записывает заряд и напряжение каждую минуту.">
+      <Actions><Button id="batGet" label="Скачать CSV"/><Button id="batClear" label="Очистить" variant="destructive"/></Actions>
+      <Note id="batState"/>
+    </Section>
+  </Grid>;
+}
+
+function Site() {
+  const [page, setPage] = useState('settings');
+  return <><Install/><section data-panel hidden><Frame>
+    <Device/>
+    <section id="nobrowser" hidden><Text type="supporting">Для прямого USB-подключения используйте Chrome или Edge на компьютере. На iPhone и iPad используйте USB-шлюз.</Text></section>
+    <Navigation label="Панель Пипа" pages={pages} value={page} onChange={setPage}/>
+    <section id="pip-page-settings" role="tabpanel" aria-label="Настройки" hidden={page !== 'settings'}><Settings/></section>
+    <section id="pip-page-flash" role="tabpanel" aria-label="Прошивка" hidden={page !== 'flash'}><Flash/></section>
+    <section id="pip-page-dev" role="tabpanel" aria-label="Диагностика" hidden={page !== 'dev'}><Developer/></section>
+  </Frame></section><Confirmation/></>;
+}
+
+mount(<Site/>);
+startPwa();
+if (window.PipPwa.active) startPanel(fields, progress);

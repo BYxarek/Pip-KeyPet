@@ -5,6 +5,7 @@
 
 void ui_lock(void);   /* LVGL is not thread-safe: every touch of the UI from another task goes inside */
 void ui_unlock(void);
+void ble_phone_poll(void);
 extern int tz_min;    /* local time zone, minutes east of UTC; the iPhone sets it */
 
 unsigned ble_stack_min(void);

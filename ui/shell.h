@@ -29,7 +29,6 @@ typedef struct {
     void (*gyro)(float gx, float gy, float gz, float dt); /* may be NULL */
     bool (*button)(int id);                               /* may be NULL; true = the app used the side button */
     void (*button_up)(int id);                            /* may be NULL; the key let go (for holding it) */
-    bool vertical;                                        /* the app uses vertical drags itself: no swipe-down back */
     bool awake;                                           /* there to be looked at: no falling asleep while it is open */
     const char *group;                                    /* NULL: in the menu; else the id of the app that lists it (back goes there) */
 } app_t;

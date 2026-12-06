@@ -213,23 +213,23 @@ for name, axis in (("yes", 1), ("no", 0)):
     swing = [max(p[k] for p in pos) - min(p[k] for p in pos) for k in (0, 1)]
     ok &= check(f"{name}: the eyes swing {'up and down' if axis else 'side to side'}", swing[axis] > 12 and swing[axis] > 2 * swing[1 - axis], swing)
 
-# apps: navigation with a finger and the side buttons
-flick0 = "0.5:d360,240 0.6:m300,240 0.7:m200,240 0.75:u"
-flick = "0.01:H0 " + flick0  # Тишина (hidden in the Style app) keeps the honeycomb tests
-_, st = run(flick, 1.2)
-ok &= check("quick flick on Pip -> menu (not petting)", st["screen"] == "menu" and st["reaction"] != "pet", st)
-_, st = run(flick + " 1.2:d233,233 1.25:u", 1.8)
+# apps: open the menu with the top button
+face_swipe = "0.5:d360,240 0.6:m300,240 0.7:m200,240 0.75:u"
+open_honeycomb = "0.01:H0 0.5:P"  # Тишина (hidden in the Style app) keeps the honeycomb tests
+_, st = run(face_swipe, 1.2)
+ok &= check("quick swipe on Pip stays on the face without petting", st["screen"] == "pip" and st["reaction"] != "pet", st)
+_, st = run(open_honeycomb + " 1.2:d233,233 1.25:u", 1.8)
 ok &= check("honeycomb: tap the middle icon -> clock", st["screen"] == "clock", st)
-_, st = run(flick + " 1.2:d171,125 1.25:u", 1.8)
+_, st = run(open_honeycomb + " 1.2:d171,125 1.25:u", 1.8)
 ok &= check("honeycomb: tap a neighbour -> care", st["screen"] == "care", st)
-_, st = run(flick + " 1.2:d330,330 1.3:m260,260 1.4:m180,180 1.45:u 2.2:P", 2.8)
+_, st = run(open_honeycomb + " 1.2:d330,330 1.3:m260,260 1.4:m180,180 1.45:u 2.2:P", 2.8)
 ok &= check("honeycomb: pan, top button opens the app now in focus (not clock)", st["screen"] not in ("clock", "menu", "pip"), st)
-_, st = run(flick + " 1.2:d40,233 1.25:u 1.35:d40,233 1.4:u", 1.9)
+_, st = run(open_honeycomb + " 1.2:d40,233 1.25:u 1.35:d40,233 1.4:u", 1.9)
 ok &= check("honeycomb: double tap on nothing -> Pip", st["screen"] == "pip", st)
-_, st = run("0.01:H0 0.2:Y " + flick0 + " 1.2:d330,196 1.3:m250,196 1.4:m160,196 1.45:u 2:d233,196 2.05:u", 2.6)
+_, st = run("0.01:H0 0.2:Y 0.5:P 1.2:d330,196 1.3:m250,196 1.4:m160,196 1.45:u 2:d233,196 2.05:u", 2.6)
 ok &= check("carousel style still works: flick, tap -> care", st["screen"] == "care", st)
-_, st = run(flick + " 1.2:d233,233 1.25:u 2:d233,150 2.05:m233,220 2.1:m233,300 2.15:u", 2.8)
-ok &= check("swipe down in an app -> menu", st["screen"] == "menu", st)
+_, st = run(open_honeycomb + " 1.2:d233,233 1.25:u 2:d233,150 2.05:m233,220 2.1:m233,300 2.15:u", 2.8)
+ok &= check("swipe down in an app keeps it open", st["screen"] == "clock", st)
 _, st = run("0.2:P 0.7:P", 1.2)
 ok &= check("top button: Pip -> menu -> the app in the middle", st["screen"] == "clock", st)
 for theme in (1, 3):
@@ -265,9 +265,9 @@ _, st = run("0.2:ostyle 0.6:d233,200 0.65:u 1.2:ostyle 1.5:d233,194 1.55:u 1.9:P
 ok &= check("style back and forth from inside the Style app, then the menu opens the app in focus again", st["theme"] == "1" and st["screen"] == "style", st)
 _, st = run("0.3:P", 0.8)
 ok &= check("Приборка is the default style", st["theme"] == "1", st)
-_, st = run("0.1:H1 " + flick0 + " 1.2:d233,233 1.25:u", 1.8)
+_, st = run("0.1:H1 0.5:P 1.2:d233,233 1.25:u", 1.8)
 ok &= check("Приборка list menu: tap the middle row -> clock", st["screen"] == "clock", st)
-_, st = run("0.1:H1 " + flick0 + " 1.2:d233,300 1.25:m233,260 1.3:m233,244 1.6:u 2.2:d233,233 2.25:u", 2.8)
+_, st = run("0.1:H1 0.5:P 1.2:d233,300 1.25:m233,260 1.3:m233,244 1.6:u 2.2:d233,233 2.25:u", 2.8)
 ok &= check("list menu: drag up a row, hold, let go, tap the middle -> care", st["screen"] == "care", st)
 _, st = run("0.1:H3 0.2:P 0.5:d233,330 0.53:m233,280 0.56:m233,230 0.59:m233,180 0.6:u 2.2:P", 2.6)
 ok &= check("list menu: a flick coasts several rows and lands on one", st["screen"] not in ("menu", "clock", "care", "qr"), st)
@@ -389,7 +389,7 @@ ok &= check("remote: tap, then hold and turn -> a drag: the button held while th
 _, st = run("0.1:H1 0.1:X2 0.3:oremote 0.6:d233,233 0.65:u 0.75:d233,233 1.1:g0,-30,0 1.8:g0,0,0 1.9:u", 2.2)
 ok &= check("remote: the finger lifted ends the drag (the button let go)", (st["drags"], st["held"]) == ("1", "0"), st)
 _, st = run("0.1:H1 0.1:X2 0.3:oremote 0.6:d233,150 0.65:m233,250 0.7:m233,350 0.75:u", 1.4)
-ok &= check("remote: swipe down leaves the app", st["screen"] != "remote", st)
+ok &= check("remote: swipe down keeps the app open", st["screen"] == "remote", st)
 # the music app on a computer: the same gestures as media keys; with the phone here too a tap picks which one
 _, st = run("0.1:H1 0.1:X2 0.3:omusic 0.6:P", 1.0)
 ok &= check("music on a computer: top button -> play/pause media key", st["media"] == "play_pause" and st["screen"] == "music", st)

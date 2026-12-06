@@ -557,15 +557,6 @@ static void show_menu(void)
 
 /* ---------- apps ---------- */
 
-static void back_to_menu(void);
-
-static void app_gesture(lv_event_t *e)
-{
-    (void)e;
-    if (sh.open >= 0 && apps[sh.open].vertical) return;
-    if (lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_BOTTOM) back_to_menu();
-}
-
 static void close_app(void)
 {
     if (sh.open < 0) return;
@@ -588,21 +579,12 @@ static void open_app(int i)
     lv_obj_remove_flag(sh.app_scr, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_text_font(sh.app_scr, th->body, 0);
     lv_obj_set_style_text_color(sh.app_scr, lv_color_hex(th->text), 0);
-    lv_obj_add_event_cb(sh.app_scr, app_gesture, LV_EVENT_GESTURE, NULL);
     apps[i].open(sh.app_scr);
     if (TH_TERMINAL) { /* the hints say how back works */
         go(sh.app_scr, LV_SCREEN_LOAD_ANIM_NONE, 0, false);
         if (old) lv_obj_delete_async(old);
         return;
     }
-    if (apps[i].vertical) { lv_screen_load_anim(sh.app_scr, LV_SCREEN_LOAD_ANIM_FADE_IN, 200, 0, old != NULL); return; } /* no pull-down */
-    lv_obj_t *pill = lv_obj_create(sh.app_scr); /* "pull down to go back" handle */
-    lv_obj_remove_style_all(pill);
-    lv_obj_set_size(pill, 44, 5);
-    lv_obj_set_style_radius(pill, 3, 0);
-    lv_obj_set_style_bg_opa(pill, LV_OPA_50, 0);
-    lv_obj_set_style_bg_color(pill, lv_color_hex(th->dim), 0);
-    lv_obj_align(pill, LV_ALIGN_TOP_MID, 0, 14);
     lv_screen_load_anim(sh.app_scr, LV_SCREEN_LOAD_ANIM_FADE_IN, 200, 0, old != NULL); /* the replaced app goes after */
 }
 
@@ -699,12 +681,6 @@ void shell_button(int id)
     }
 }
 
-static void from_pip(int dir)
-{
-    (void)dir;
-    show_menu();
-}
-
 void shell_time(int64_t unix_s, int tz_min)
 {
     sh.now = unix_s;
@@ -736,7 +712,6 @@ void shell_create(void)
 {
     sh.pip_scr = lv_screen_active();
     pip_create(sh.pip_scr);
-    pip_on_swipe(from_pip);
 
     sh.menu_scr = lv_obj_create(NULL);
     lv_obj_remove_flag(sh.menu_scr, LV_OBJ_FLAG_SCROLLABLE);

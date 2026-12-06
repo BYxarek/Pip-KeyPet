@@ -1,0 +1,26 @@
+/* Canvas and its data markers use Astryx theme tokens. */
+:root {
+  --signal-0: var(--color-text-orange);
+  --signal-1: var(--color-text-blue);
+  --signal-2: var(--color-text-purple);
+  --signal-3: var(--color-text-red);
+  --signal-4: var(--color-text-green);
+  --signal-5: var(--color-text-primary);
+}
+#chart { display: block; width: 100%; background: var(--color-background-muted); }
+.strip { display: flex; min-block-size: .5rem; }
+.node:not(.hit) { opacity: .8; }
+.node.hit [data-variant] { background: var(--color-background-orange); }
+[data-variant].on, [data-variant].sel { outline: solid var(--focus-outline-width, .125rem) var(--color-text-accent); }
+.connection-dot { color: var(--color-text-secondary); }
+.connection-dot.on { color: var(--signal-4); }
+.urge { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); gap: .5rem; font-size: .875em; }
+.urge.win { font-weight: bold; }
+.urge .bar, .gauge { position: relative; background: var(--color-background-muted); min-block-size: .75rem; }
+.urge .bar i { display: block; block-size: 100%; }
+.urge .bar u, .gauge u, .gauge b { position: absolute; top: 0; height: 100%; border-inline-start: solid var(--color-text-primary); }
+.gauge { margin-block-end: 1.5rem; }
+.gauge u span { position: absolute; inset-block-start: 100%; white-space: nowrap; }
+.chart-tip { position: fixed; pointer-events: none; display: none; white-space: pre-line; z-index: 2;
+  background: var(--color-background-popover); border: solid var(--color-border); padding: .5rem; }
+.mobile-chart { display: block; width: 100%; background: var(--color-background-muted); }

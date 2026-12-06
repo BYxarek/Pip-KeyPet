@@ -181,9 +181,7 @@ static struct {
     float room_db, mic_t, bang_wait, bang_db, last_bang; /* the room's level, and a bang waiting to be sure it is no breath */
     float notes[8];                                      /* when the last notifications came */
     int note_i;
-    float sx, sy; /* where the finger went down */
     float glance_x, glance_y, glance_left; /* something on screen worth a look, e.g. a notification */
-    void (*on_swipe)(int dir);
     int fx_shown;
     float spawn_t;
     float t, blink_t, next_blink, next_look, tgx, tgy, idle_roll, beat;
@@ -259,8 +257,6 @@ static void react(int mood, float secs, const char *name)
 }
 
 void pip_react(int mood, float secs, const char *name) { react(mood, secs, name); }
-void pip_on_swipe(void (*cb)(int dir)) { s.on_swipe = cb; }
-
 void pip_set_mood(int mood)
 {
     s.mood = (mood % PIP_MOOD_COUNT + PIP_MOOD_COUNT) % PIP_MOOD_COUNT;
@@ -999,11 +995,10 @@ static void touch_cb(lv_event_t *e)
         s.fy = p.y;
         s.path += d;
         if (d > 1.5f) s.pet_recent = 0.3f;
-        if (lv_tick_elaps(s.press_tick) > 450 && s.path > 80) s.petting = true; /* quicker is a swipe */
+        if (lv_tick_elaps(s.press_tick) > 450 && s.path > 80) s.petting = true;
     }
     if (code == LV_EVENT_PRESSED) {
         pip_seen();
-        s.sx = s.fx, s.sy = s.fy;
         s.press_tick = lv_tick_get();
         s.touching = true;
         s.petting = false;
@@ -1011,12 +1006,8 @@ static void touch_cb(lv_event_t *e)
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         s.touching = false;
         s.next_look = frand(0.4f, 1.0f);
-        float dx = s.fx - s.sx, dy = s.fy - s.sy;
         uint32_t ms = lv_tick_elaps(s.press_tick);
-        /* a quick one-way flick is a swipe to the apps; slow back-and-forth strokes stay petting */
-        bool swipe = ms < 450 && fabsf(dx) > 110 && fabsf(dy) < fabsf(dx) * 0.6f && s.path < fabsf(dx) * 1.4f;
-        if (code == LV_EVENT_RELEASED && swipe && s.on_swipe) s.on_swipe(dx < 0 ? -1 : 1);
-        else if (code == LV_EVENT_RELEASED && ms < TAP_MS && s.path < 25) poke();
+        if (code == LV_EVENT_RELEASED && ms < TAP_MS && s.path < 25) poke();
     }
 }
 

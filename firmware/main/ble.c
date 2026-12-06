@@ -13,6 +13,7 @@
    neither notifications nor music is a computer too, and a computer once seen is known by its address.
    Everything the UI sees goes through phone.h, like the simulator's fake phone. */
 #include "board.h"
+#include "android_link.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -89,8 +90,8 @@ static void ui(void (*fn)(void *), void *arg) /* run UI code under the LVGL lock
     fn(arg);
     ui_unlock();
 }
-static void ui_link_off(void *a) { (void)a; phone_link(PHONE_OFF, 0); }
-static void ui_link_on(void *a) { (void)a; phone_link(PHONE_ON, 0); }
+static void ui_link_off(void *a) { (void)a; if (!android_link_active()) phone_link(PHONE_OFF, 0); }
+static void ui_link_on(void *a) { (void)a; if (!android_link_active()) phone_link(PHONE_ON, 0); }
 static void ui_link_pair(void *a) { phone_link(PHONE_PAIRING, *(uint32_t *)a); }
 
 /* ---------- ANCS: notifications ---------- */
@@ -541,7 +542,7 @@ static int hid_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 }
 
 static int dbg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg);
-static ble_uuid128_t DBG, DBG_RX, DBG_TX;
+static ble_uuid128_t DBG, DBG_RX, DBG_TX, ANDROID, ANDROID_RX, ANDROID_TX;
 static uint16_t dbg_tx;
 
 #define HOST_INPUT(id, handle) /* an input report of the computer's service, with its reference (id, input) */             \
@@ -584,6 +585,10 @@ static const struct ble_gatt_svc_def services[] = {
          {.uuid = BLE_UUID16_DECLARE(0x2A4C), .access_cb = hid_access, .arg = HOST_REPORT(1), .flags = BLE_GATT_CHR_F_WRITE_NO_RSP},
          {.uuid = BLE_UUID16_DECLARE(0x2A4E), .access_cb = hid_access, .arg = HOST_REPORT(1), .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE_NO_RSP},
          {0}}},
+    {.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &ANDROID.u,
+     .characteristics = (struct ble_gatt_chr_def[]){
+         {.uuid = &ANDROID_RX.u, .access_cb = android_link_write, .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_AUTHEN},
+         {.uuid = &ANDROID_TX.u, .access_cb = android_link_write, .val_handle = &android_link_tx, .flags = BLE_GATT_CHR_F_NOTIFY}, {0}}},
     {0},
 };
 
@@ -722,6 +727,7 @@ static void claim_phone(struct ble_npl_event *ev) { (void)ev; if (pending != BLE
    free (the services found then decide), a computer if not. */
 static void decide(uint16_t c, int cat)
 {
+    if (c == dbg_conn && c != b.conn) return;
     bool slot = c == b.conn || !b.connected;
     if (cat > 1 || (cat != 1 && !slot)) { /* anything that is not a phone: a Mac calls itself a "media player" (0x0280) */
         if (c == b.conn) b = (typeof(b)){.own_addr = b.own_addr, .conn = BLE_HS_CONN_HANDLE_NONE}, ui(ui_link_off, NULL);
@@ -851,12 +857,11 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         advertise();
         break;
     case BLE_GAP_EVENT_DISCONNECT:
+        android_link_disconnected(e->disconnect.conn.conn_handle);
         if (e->disconnect.conn.conn_handle == dbg_conn) {
             dbg_conn = BLE_HS_CONN_HANDLE_NONE;
             dbg_input = (debug_line_t){0};
             ESP_LOGI(TAG, "debug page left");
-            advertise();
-            break;
         }
         if (e->disconnect.conn.conn_handle == pending) { ble_npl_callout_stop(&claim), pending = BLE_HS_CONN_HANDLE_NONE; advertise(); break; }
         if (e->disconnect.conn.conn_handle == pending2) { pending2 = BLE_HS_CONN_HANDLE_NONE; advertise(); break; }
@@ -895,7 +900,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
     }
     case BLE_GAP_EVENT_ENC_CHANGE: {
         uint16_t c = e->enc_change.conn_handle;
-        if (c == host_conn) break; /* the computer again */
+        if (c == host_conn || (c == dbg_conn && c != b.conn)) break;
         if (e->enc_change.status) {
             ESP_LOGI(TAG, "encryption failed");
             if (c == b.conn) ui(ui_link_off, NULL);
@@ -915,7 +920,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         return BLE_GAP_REPEAT_PAIRING_RETRY;
     }
     case BLE_GAP_EVENT_NOTIFY_RX: {
-        if (e->notify_rx.conn_handle != b.conn) break;
+        if (e->notify_rx.conn_handle != b.conn || android_link_active()) break;
         uint8_t d[256];
         uint16_t n = 0;
         ble_hs_mbuf_to_flat(e->notify_rx.om, d, sizeof d, &n);
@@ -947,7 +952,13 @@ static void bt_peer(phone_bt_t *s, uint16_t c, int role)
 static void bt_query(phone_bt_t *s)
 {
     memset(s, 0, sizeof *s);
-    bt_peer(s, b.conn, PEER_PHONE);
+    uint16_t android = android_link_peer();
+    if (android != BLE_HS_CONN_HANDLE_NONE) {
+        bt_peer(s, android, PEER_ANDROID);
+        if (s->n) s->peer[0].ready = s->peer[0].ancs = s->peer[0].ams = s->peer[0].cts = true;
+    } else {
+        bt_peer(s, b.conn, PEER_PHONE);
+    }
     bt_peer(s, host_conn, PEER_COMPUTER);
     bt_peer(s, dbg_conn, PEER_DEBUG); /* may be the computer's own link: Chrome on the same Mac */
     bt_peer(s, pending, PEER_UNKNOWN);
@@ -959,13 +970,15 @@ static void bt_query(phone_bt_t *s)
 static void bt_act(int what)
 {
     if (what == BT_RECONNECT_PHONE) { /* drop the phone's link: iOS comes straight back and everything is looked up anew */
-        if (b.connected) ble_gap_terminate(b.conn, BLE_ERR_REM_USER_CONN_TERM);
+        uint16_t phone = android_link_active() ? android_link_peer() : b.conn;
+        if (phone != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(phone, BLE_ERR_REM_USER_CONN_TERM);
         return;
     }
     /* forget everyone: every link down, every bond, and who was a phone or a computer */
-    const uint16_t cs[] = {b.conn, host_conn, dbg_conn, pending, pending2};
+    const uint16_t cs[] = {b.conn, host_conn, dbg_conn, pending, pending2, android_link_peer()};
     for (unsigned i = 0; i < sizeof cs / sizeof cs[0]; i++)
         if (cs[i] != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(cs[i], BLE_ERR_REM_USER_CONN_TERM);
+    android_link_forget();
     ble_store_clear();
     hosts_n = phones_n = 0;
     nvs_handle_t h;
@@ -1006,7 +1019,7 @@ static void advertise(void)
 
 /* Bump when the services table changes: phones and computers bonded to the old one are told once (Service Changed, on
    their next connection) to look at our services again instead of trusting the handles they cached. */
-#define GATT_LAYOUT 2 /* 2: the computer's service gained the keyboard and media reports */
+#define GATT_LAYOUT 3 /* Android companion service, appended after the existing services */
 
 static void gatt_layout_check(void)
 {
@@ -1044,8 +1057,22 @@ static void host_task(void *arg)
     nimble_port_freertos_deinit();
 }
 
+void ble_phone_poll(void)
+{
+    android_link_poll(b.connected && b.ready && (b.ns || b.eu || b.ct));
+}
+
+static void phone_command(int cmd, uint32_t uid)
+{
+    if (!android_link_command(cmd, uid)) command(cmd, uid);
+}
+
 void ble_start(void)
 {
+    android_link_init();
+    uuid(&ANDROID, "50495044-4247-4B45-5950-455400000010");
+    uuid(&ANDROID_RX, "50495044-4247-4B45-5950-455400000011");
+    uuid(&ANDROID_TX, "50495044-4247-4B45-5950-455400000012");
     uuid(&ANCS, "7905F431-B5CE-4E99-A40F-4B1E122D00D0");
     uuid(&ANCS_NS, "9FBF120D-6301-42D9-8C58-25E699A21DBD");
     uuid(&ANCS_CP, "69D1D8F3-45E1-49A8-9821-9BBDFDAAD9D9");
@@ -1074,7 +1101,7 @@ void ble_start(void)
     ble_svc_gap_device_appearance_set(0x03C1); /* keyboard */
     if (ble_gatts_count_cfg(services) || ble_gatts_add_svcs(services)) ESP_LOGE(TAG, "HID services did not register");
     ble_store_config_init(); /* bonds in NVS: pair once */
-    phone_on_command(command);
+    phone_on_command(phone_command);
     phone_on_bt(bt_query, bt_act);
     phone_on_host(host_cmd);
     hosts_load(); /* the computers we know */

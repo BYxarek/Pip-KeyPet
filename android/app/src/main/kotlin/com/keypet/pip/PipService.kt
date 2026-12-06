@@ -1,0 +1,480 @@
+
+package com.keypet.pip
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.IBinder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.TimeZone
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+
+internal data class PanelState(
+    val connection: String = "Пип не подключён",
+    val devices: List<String> = emptyList(),
+    val pairedAddress: String? = null,
+    val scanning: Boolean = false,
+    val linked: Boolean = false,
+    val phoneReady: Boolean = false,
+    val updateReady: Boolean = false,
+    val config: JSONObject? = null,
+    val telemetry: JSONObject? = null,
+    val tune: JSONObject? = null,
+    val moods: List<Pair<Int, String>> = emptyList(),
+    val knobs: List<List<String>> = emptyList(),
+    val history: List<String> = emptyList(),
+    val batteryCsv: String? = null,
+    val message: String? = null,
+    val progress: Int? = null,
+)
+
+internal fun packet(op: Int, vararg values: Int): ByteArray =
+    ByteBuffer.allocate(1 + 4 * values.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put(op.toByte())
+        values.forEach { putInt(it) }
+    }.array()
+
+internal class PanelLines(private val receive: (String) -> Unit) {
+    private val buffer = java.io.ByteArrayOutputStream()
+    private var overflow = false
+    fun accept(bytes: ByteArray) {
+        bytes.forEach { byte ->
+            if (byte == 10.toByte()) {
+                if (!overflow) receive(buffer.toByteArray().decodeToString().trimEnd('\r'))
+                buffer.reset()
+                overflow = false
+            } else if (buffer.size() < 32_768 && !overflow) {
+                buffer.write(byte.toInt())
+            } else {
+                overflow = true
+            }
+        }
+    }
+}
+
+@SuppressLint("MissingPermission")
+class PipService : Service() {
+    companion object {
+        const val ACTION_SCAN = "com.keypet.pip.SCAN"
+        const val ACTION_CONNECT = "com.keypet.pip.CONNECT"
+        const val ACTION_STOP = "com.keypet.pip.STOP"
+        private const val CHANNEL = "pip_link"
+        private const val NOTIFICATION_ID = 11
+        private val mutable = MutableStateFlow(PanelState())
+        internal val state = mutable.asStateFlow()
+        internal var active: PipService? = null
+            private set
+        internal var shutter: (() -> Unit)? = null
+
+        internal fun savedAddress(context: Context): String? =
+            context.getSharedPreferences("pip", MODE_PRIVATE).getString("address", null)
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val adapter by lazy { getSystemService(BluetoothManager::class.java)?.adapter }
+    private val prefs by lazy { getSharedPreferences("pip", MODE_PRIVATE) }
+    private var reconnect: Job? = null
+    private var search: Job? = null
+    private var session: PipGatt? = null
+    private var batteryRows: MutableList<String>? = null
+    private var historyRows: MutableList<String>? = null
+    private var configReply: CompletableDeferred<JSONObject>? = null
+    private var upgrading = false
+    private val commands = Mutex()
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        active = this
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Связь с Пипом", NotificationManager.IMPORTANCE_LOW)
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            startForeground(NOTIFICATION_ID, notification(mutable.value.connection))
+        } catch (_: SecurityException) {
+            mutable.update { it.copy(message = "Разрешите доступ к ближайшим устройствам") }
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        when (intent?.action) {
+            ACTION_STOP -> scope.launch {
+                if (!upgrading && mutable.value.phoneReady) runCatching { session?.sendPhone(byteArrayOf(9)) }
+                prefs.edit().remove("address").apply()
+                reconnect?.cancel()
+                search?.cancel()
+                mutable.value = PanelState()
+                stopSelf()
+            }
+            ACTION_SCAN -> scan()
+            ACTION_CONNECT -> intent.getStringExtra("address")?.takeIf(BluetoothAdapter::checkBluetoothAddress)?.let {
+                search?.cancel()
+                prefs.edit().putString("address", it).apply()
+                connect(it)
+            }
+            else -> savedAddress(this)?.let(::connect)
+        }
+        return if (savedAddress(this) != null) START_STICKY else START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        session?.let { runCatching { it.close() } }
+        if (active == this) active = null
+        super.onDestroy()
+    }
+
+    private fun notification(status: String): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val stop = PendingIntent.getService(this, 1, Intent(this, PipService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_pip_notification)
+            .setContentTitle("Pip").setContentText(status).setContentIntent(open).setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Отключить", stop).build()).build()
+    }
+
+    private fun connection(status: String) {
+        mutable.update { it.copy(connection = status) }
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(status))
+    }
+
+    private fun scan() {
+        if (search?.isActive == true || reconnect?.isActive == true) return
+        val scanner = adapter?.bluetoothLeScanner
+        if (scanner == null) {
+            connection("Включите Bluetooth на телефоне")
+            stopSelf()
+            return
+        }
+        mutable.update { it.copy(devices = emptyList(), scanning = true, message = null) }
+        connection("Ищем Пипа рядом")
+        search = scope.launch {
+            val callback = object : ScanCallback() {
+                override fun onScanResult(callbackType: Int, result: ScanResult) {
+                    scope.launch {
+                        if (mutable.value.scanning) mutable.update {
+                            it.copy(devices = (it.devices + result.device.address).distinct())
+                        }
+                    }
+                }
+
+                override fun onScanFailed(errorCode: Int) {
+                    scope.launch { mutable.update { it.copy(message = "Ошибка поиска Bluetooth ($errorCode)") } }
+                }
+            }
+            try {
+                scanner.startScan(listOf(ScanFilter.Builder().setDeviceName("Pip").build()),
+                    ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), callback)
+                delay(14_000)
+            } catch (e: SecurityException) {
+                mutable.update { it.copy(message = e.message ?: "Нет доступа к Bluetooth") }
+            } finally {
+                runCatching { scanner.stopScan(callback) }
+                mutable.update { it.copy(scanning = false) }
+            }
+            connection(if (mutable.value.devices.isEmpty()) "Пип не найден" else "Выберите брелок")
+            if (mutable.value.devices.isEmpty()) stopSelf()
+        }
+    }
+
+    private fun connect(address: String) {
+        if (mutable.value.pairedAddress == address && reconnect?.isActive == true) return
+        reconnect?.cancel()
+        mutable.update { it.copy(pairedAddress = address, devices = emptyList(), message = null) }
+        reconnect = scope.launch {
+            var retry = 2_000L
+            while (isActive) {
+                if (adapter?.isEnabled != true) {
+                    connection("Ждём включения Bluetooth")
+                    delay(3_000)
+                    continue
+                }
+                connection(if (retry == 2_000L) "Подключаем Пипа" else "Переподключаем Пипа")
+                var current: PipGatt? = null
+                try {
+                    val device = checkNotNull(adapter).getRemoteDevice(address)
+                    val lines = PanelLines(::onLine)
+                    val link = PipGatt(this@PipService, device) { companion, data ->
+                        scope.launch {
+                            if (current != null && session === current) {
+                                if (companion) phoneCommand(data) else lines.accept(data)
+                            }
+                        }
+                    }
+                    current = link
+                    session = link
+                    link.open()
+                    mutable.update { it.copy(linked = true, updateReady = link.hasCompanion) }
+                    connection("Пип подключён")
+                    link.sendPanel("config")
+                    retry = 2_000L
+                    if (link.hasCompanion) {
+                        try {
+                            if (device.bondState != BluetoothDevice.BOND_BONDED) {
+                                connection("Подтвердите код на Пипе и телефоне")
+                                withTimeout(60_000) {
+                                    if (device.bondState == BluetoothDevice.BOND_NONE) {
+                                        check(device.createBond()) { "Не удалось начать сопряжение" }
+                                    }
+                                    while (device.bondState != BluetoothDevice.BOND_BONDED) {
+                                        check(!link.disconnected.isCompleted) { "Связь прервалась" }
+                                        delay(300)
+                                    }
+                                }
+                            }
+                            link.enablePhone()
+                            mutable.update { it.copy(phoneReady = true, message = null) }
+                            sendClock(link)
+                            PhoneCompanion.listener?.sync()
+                        } catch (e: TimeoutCancellationException) {
+                            mutable.update { it.copy(message = "Сопряжение не завершилось") }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            mutable.update { it.copy(message = e.message ?: "Телефонные функции недоступны") }
+                        }
+                    }
+                    connection("Пип подключён")
+                    link.disconnected.await()
+                } catch (_: TimeoutCancellationException) {
+                    connection("Пип пока не отвечает")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    connection(e.message ?: "Ждём Пипа")
+                } finally {
+                    if (session === current) {
+                        session = null
+                        mutable.update { it.copy(linked = false, phoneReady = false, updateReady = false, config = null, telemetry = null) }
+                        PhoneCompanion.listener?.resetLink()
+                        configReply?.cancel()
+                        batteryRows = null
+                        historyRows = null
+                    }
+                    current?.let { runCatching { it.close() } }
+                }
+                connection("Связь потеряна · переподключение")
+                delay(retry)
+                retry = (retry * 2).coerceAtMost(30_000)
+            }
+        }
+    }
+
+    fun send(text: String) {
+        scope.launch {
+            if (upgrading) return@launch
+            try {
+                commands.withLock { checkNotNull(session) { "Сначала подключите Пипа" }.sendPanel(text) }
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                report(e.message ?: "Пип не подтвердил команду")
+            }
+        }
+    }
+
+    internal fun save(commandsToSend: List<String>, verify: (JSONObject) -> Boolean) {
+        scope.launch {
+            if (upgrading) return@launch
+            try {
+                commands.withLock {
+                    val link = checkNotNull(session) { "Сначала подключите Пипа" }
+                    commandsToSend.forEach { link.sendPanel(it) }
+                    val result = CompletableDeferred<JSONObject>()
+                    configReply = result
+                    try {
+                        link.sendPanel("config")
+                        val snapshot = withTimeout(6_000) { result.await() }
+                        check(verify(snapshot)) { "Пип вернул другие значения. Прочитайте настройки и повторите." }
+                    } finally {
+                        configReply = null
+                    }
+                }
+                report("Сохранено в Пипе")
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                report(e.message ?: "Пип не подтвердил настройки")
+            }
+        }
+    }
+
+    internal fun report(message: String?) { mutable.update { it.copy(message = message) } }
+
+    fun loadBattery() {
+        batteryRows = mutableListOf()
+        mutable.update { it.copy(batteryCsv = null) }
+        send("bat")
+    }
+
+    fun consumeBattery() { mutable.update { it.copy(batteryCsv = null) } }
+
+    fun loadHistory() {
+        historyRows = mutableListOf()
+        send("hist")
+    }
+
+    fun loadDiagnostics() {
+        mutable.update { it.copy(knobs = emptyList(), moods = emptyList()) }
+        send("names")
+        send("tune")
+    }
+
+    private fun onLine(line: String) {
+        if (line.length < 3 || !line.startsWith("@")) return
+        val body = line.substring(3)
+        when (line.take(2)) {
+            "@C" -> json(body)?.takeIf { it.has("links") && it.has("feat") }?.let { config ->
+                mutable.update { it.copy(config = config) }
+                configReply?.complete(config)
+            }
+            "@S" -> json(body)?.let { data -> mutable.update { it.copy(telemetry = data) } }
+            "@T" -> json(body)?.let { data -> mutable.update { it.copy(tune = data) } }
+            "@E" -> { configReply?.completeExceptionally(IllegalStateException(body)); report("Пип отклонил команду: $body") }
+            "@N" -> mutable.update { it.copy(moods = body.split(',').mapIndexed { index, name -> index to name }) }
+            "@K" -> {
+                val row = body.split(' ')
+                if (row.size == 4) mutable.update { current ->
+                    val present = current.knobs.indexOfFirst { it[0] == row[0] }
+                    val knobs = current.knobs.toMutableList()
+                    if (present < 0) knobs.add(row) else knobs[present] = row
+                    current.copy(knobs = knobs)
+                }
+            }
+            "@H" -> {
+                if (body == "end") {
+                    historyRows?.let { rows -> mutable.update { it.copy(history = rows.toList()) } }
+                    historyRows = null
+                } else historyRows?.add(body)
+            }
+            "@B" -> {
+                if (body == "end") {
+                    batteryRows?.let { rows ->
+                        val csv = "seq,uptime_s,mv,percent,charging,usb,eco,screen_lit_percent\n" + rows.joinToString("\n") + "\n"
+                        mutable.update { it.copy(batteryCsv = csv) }
+                        report("Получено строк: " + rows.size)
+                    }
+                    batteryRows = null
+                } else {
+                    val row = body.split(' ').mapNotNull { it.toLongOrNull() }
+                    if (row.size == 6) {
+                        val mask = row[4]
+                        batteryRows?.add((row.take(4) + listOf(mask and 1, mask shr 1 and 1, mask shr 2 and 1, row[5])).joinToString(","))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun json(body: String): JSONObject? = runCatching { JSONObject(body) }.getOrNull()
+
+    private suspend fun sendClock(link: PipGatt) {
+        val now = System.currentTimeMillis()
+        val zone = TimeZone.getDefault().getOffset(now) / 60_000
+        link.sendPhone(packet(7, (now / 1000).toInt()) + byteArrayOf(zone.toByte(), (zone shr 8).toByte()))
+    }
+
+    internal fun relay(make: (Int) -> ByteArray) {
+        val current = session ?: return
+        if (!mutable.value.phoneReady || upgrading) return
+        scope.launch {
+            if (session !== current || upgrading) return@launch
+            try {
+                current.sendPhone(make(minOf(current.payload, 182)))
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+            }
+        }
+    }
+
+    private fun phoneCommand(data: ByteArray) {
+        if (!mutable.value.phoneReady || data.size != 5 || upgrading) return
+        val command = data[0].toInt()
+        val uid = ByteBuffer.wrap(data, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        if (command == 8) shutter?.invoke()
+        else PhoneCompanion.listener?.command(command, uid)
+    }
+
+    fun updateFirmware(uri: Uri) {
+        val link = session ?: return
+        if (!mutable.value.phoneReady || upgrading) return
+        upgrading = true
+        mutable.update { it.copy(progress = 0, message = "Проверяем файл прошивки") }
+        scope.launch {
+            try {
+                commands.withLock {
+                    val image = withContext(Dispatchers.IO) {
+                        checkNotNull(contentResolver.openInputStream(uri)).use { input ->
+                            val buffer = java.io.ByteArrayOutputStream()
+                            val chunk = ByteArray(8192)
+                            while (true) {
+                                val count = input.read(chunk)
+                                if (count < 0) break
+                                check(buffer.size() + count <= 4 * 1024 * 1024) { "Файл больше 4 МиБ" }
+                                buffer.write(chunk, 0, count)
+                            }
+                            buffer.toByteArray()
+                        }
+                    }
+                    check(image.size >= 1024 && image[0].toInt() and 255 == 0xe9 &&
+                        image.copyOfRange(80, 87).decodeToString() == "keypet\u0000") { "Выберите образ приложения keypet.bin для ESP32‑S3" }
+                    connection("Обновляем Пипа")
+                    link.sendPhone(packet(32, image.size))
+                    var offset = 0
+                    while (offset < image.size) {
+                        val end = minOf(image.size, offset + link.payload - 5)
+                        link.sendPhone(packet(33, offset) + image.copyOfRange(offset, end))
+                        offset = end
+                        val progress = minOf(99, offset * 100 / image.size)
+                        if (mutable.value.progress != progress) mutable.update { it.copy(progress = progress) }
+                    }
+                    link.sendPhone(packet(34))
+                    report("Пип проверил образ и перезагружается")
+                    mutable.update { it.copy(progress = 100) }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                runCatching { link.sendPhone(packet(35)) }
+                mutable.update { it.copy(progress = null) }
+                report(e.message ?: "Обновление прервалось")
+                if (session === link) connection("Пип подключён")
+            } finally {
+                upgrading = false
+            }
+        }
+    }
+}

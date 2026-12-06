@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Package the public ESP-IDF build for the browser panel."""
+import argparse
 import base64
 import json
 import time
 from pathlib import Path
+from shutil import copyfile
 
 root = Path(__file__).resolve().parents[1]
-build = root / "firmware/build-release"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("build_dir", nargs="?", type=Path, default=root / "firmware/build-release")
+build = parser.parse_args().build_dir
 files = json.loads((build / "flasher_args.json").read_text(encoding="utf-8"))["flash_files"]
 version = json.loads((build / "project_description.json").read_text(encoding="utf-8"))["project_version"]
 parts = []
@@ -23,4 +27,5 @@ output.write_text(
     f"window.PIP_FIRMWARE = {json.dumps(info)};\n",
     encoding="utf-8",
 )
+copyfile(build / "keypet.bin", output.with_name("keypet.bin"))
 print(f"docs/firmware/firmware.js: {version}, {len(parts)} parts, {size // 1024} KB")

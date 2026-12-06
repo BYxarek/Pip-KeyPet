@@ -67,7 +67,7 @@ void phone_on_host(void (*cb)(int what, int dx, int dy));  /* UI -> host */
 enum { PHONE_PRIV_OPEN, PHONE_PRIV_HIDE, PHONE_PRIV_OFF, PHONE_PRIV_COUNT };
 
 /* The Bluetooth page: what the host knows about each link, and what it can do about them */
-enum { PEER_PHONE, PEER_COMPUTER, PEER_DEBUG, PEER_UNKNOWN };
+enum { PEER_PHONE, PEER_COMPUTER, PEER_DEBUG, PEER_UNKNOWN, PEER_ANDROID };
 typedef struct {
     int role, rssi, secs;               /* rssi in dBm (0: unknown), how long it has been connected */
     bool encrypted, bonded, ready, ancs, ams, cts; /* ready..cts: the phone's services */

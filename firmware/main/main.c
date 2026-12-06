@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include "board.h"
+#include "android_link.h"
 #include "journal.h"
 #include "pet.h"
 #include "face.h"
@@ -502,6 +503,7 @@ static void sensors_task(void *arg)
         }
         /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
            (a long press is the PMU's own power off) */
+        ble_phone_poll();
         if (boot_prev && !boot) shell_button(PIP_BTN_BOOT);
         if (!boot_prev && boot) shell_button_up(PIP_BTN_BOOT); /* let go: the remote scrolls while it is held */
         if (pwr) shell_button(PIP_BTN_PWR);
@@ -513,7 +515,7 @@ static void sensors_task(void *arg)
         panel_want = pip_display_level();
         bool eco = pip_eco_on();
         bool want_mic = panel_want && (pip_mic_wanted() || !strcmp(screen, "noise"));
-        bool quiet = eco && !panel_want; /* saving energy: Bluetooth sleeps with the screen */
+        bool quiet = eco && !panel_want && !android_link_keep_radio(); /* saving energy: Bluetooth sleeps with the screen */
         ui_unlock();
         if (atomic_exchange(&mic_requested, want_mic) != want_mic && mic_handle) xTaskNotifyGive(mic_handle);
         boot_prev = boot;

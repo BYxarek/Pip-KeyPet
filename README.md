@@ -6,6 +6,10 @@
 
 *English below.*
 
+Для Android 12 и новее есть [приложение Pip](android/README.md). Для обновления уже установленной
+C-прошивки с поддержкой Android загрузите [keypet.bin](docs/firmware/keypet.bin).
+Настройка USB-шлюза и уведомлений описана в [руководстве веб-панели](docs/pwa-guide.md).
+
 ## Что нужно
 
 - **Брелок Waveshare ESP32-S3-Touch-AMOLED-1.75C** (продаётся на AliExpress, Amazon и у Waveshare).
@@ -14,8 +18,9 @@
 
 ## Как прошить своего Пипа (3 шага)
 
-**Самый простой путь:** открой в Chrome или Edge **https://novikovvisuals.github.io/Pip-KeyPet/**, подключи брелок
-кабелем, нажми «Подключить по кабелю», затем вкладка **«Прошить / обновить»** → **«Прошить»**. Ничего скачивать не надо.
+**Самый простой путь:** открой в Chrome или Edge **https://byxarek.github.io/Pip-KeyPet/**, подключи брелок
+кабелем, установи Пипа как приложение и запусти со значка. Нажми «Подключить по USB», затем **«Прошивка»** → **«Прошить»**.
+Сайт устанавливает C-прошивку из `main`. Rust лежит в [ветке rust](https://github.com/BYxarek/Pip-KeyPet/tree/rust).
 
 Без интернета — так:
 
@@ -25,8 +30,8 @@
    - macOS — **`Pip-Mac.command`** (если Mac не даёт открыть: правый клик → «Открыть» → «Открыть»)
    - Linux — **`Pip-Linux.sh`**
 
-   Откроется панель Пипа в браузере.
-3. **Прошей.** Подключи брелок кабелем, открой вкладку **«Прошить / обновить»**, нажми **«Прошить»**
+   Запустится локальный сервер. Установи Пипа как приложение и запусти со значка.
+3. **Прошей.** Подключи брелок кабелем, открой вкладку **«Прошивка»**, нажми **«Прошить»**
    и выбери в списке **USB JTAG/serial**. Через минуту Пип проснётся.
 
 Дальше на вкладке **«Настройки»** впиши своё имя для бейджа и свои ссылки для QR, выбери, через сколько Пип будет
@@ -84,17 +89,18 @@ if ($LASTEXITCODE -eq 0) { python tools/pack_firmware.py }
 Remove-Item Env:KEYPET_PUBLIC
 ```
 
-Панель — это `docs/index.html` (настройки и прошивка, Web Serial и Web Bluetooth прямо из браузера) и
-`docs/debug.html` (дерево эмоций, история, показ эмоций, ручки правил, режим разработчика).
+Исходники интерфейсов сайта и Android на Astryx находятся в `frontend/`. Для пересборки сайта с Node.js 22.13+ выполните
+`npm ci` и `npm run build` из этого каталога. Готовая сборка для GitHub Pages находится в `docs/`. Gradle включает
+интерфейс Android в APK.
 
 ---
 
 ## English
 
 **Pip** is a pet living in a round keychain (Waveshare ESP32-S3-Touch-AMOLED-1.75C). Easiest: open
-**https://novikovvisuals.github.io/Pip-KeyPet/** in Chrome or Edge. Offline: download this
+**https://byxarek.github.io/Pip-KeyPet/** in Chrome or Edge. Offline: download this
 repository as a ZIP, unzip, double-click `Pip-Windows.bat`, `Pip-Mac.command` or `Pip-Linux.sh`, plug the keychain in
-with a USB-C data cable, open **«Прошить / обновить»** (Flash / update) and press **«Прошить»** (Flash), choosing
+with a USB-C data cable, open **«Прошивка»** (Flash / update) and press **«Прошить»** (Flash), choosing
 **USB JTAG/serial**. Chrome or Edge is required (Web Serial). Settings — your badge name, your QR links, sleep timer,
 brightness, sounds and reactions — are on the **«Настройки»** (Settings) tab and are stored on the keychain.
 

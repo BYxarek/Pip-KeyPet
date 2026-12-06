@@ -7,5 +7,5 @@
 set -e
 cd "$(dirname "$0")/.."
 export KEYPET_PUBLIC=1 # nobody's private extras in it (private/)
-(cd firmware && idf.py -B build-release build >/dev/null)
+(cd firmware && idf.py -B build-release reconfigure build >/dev/null)
 python tools/pack_firmware.py

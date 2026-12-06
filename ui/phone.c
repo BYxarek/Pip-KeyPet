@@ -169,7 +169,7 @@ static void pair_show(void)
         lv_obj_set_style_line_rounded(ln, true, 0);
         lv_obj_set_pos(ln, SCR / 2 - 17, 92);
     }
-    th_text_at(o, th->tiny, th->dim, ph.pair_host ? "сопряжение с компьютером" : "сопряжение с iphone", -1, 177);
+    th_text_at(o, th->tiny, th->dim, ph.pair_host ? "сопряжение с компьютером" : "сопряжение с телефоном", -1, 177);
     char code[16];
     snprintf(code, sizeof code, "%03u %03u", (unsigned)(ph.code / 1000 % 1000), (unsigned)(ph.code % 1000));
     th_plate(o, 118, 204, 230, 52, th->body, code, false, NULL);
@@ -376,7 +376,7 @@ static void offline(lv_obj_t *scr, int icon, const char *name)
         lv_obj_t *img = lv_image_create(scr);
         lv_image_set_src(img, shell_icon(icon));
         lv_obj_align(img, LV_ALIGN_CENTER, 0, -60);
-        lv_obj_t *l = th_text(scr, th->small, th->dim, ph.link == PHONE_PAIRING ? "Сверьте код на iPhone" : "Нужен iPhone по Bluetooth.\nПодключите его в настройках.");
+        lv_obj_t *l = th_text(scr, th->small, th->dim, ph.link == PHONE_PAIRING ? "Сверьте код на телефоне" : "Подключите телефон по Bluetooth.\nAndroid: откройте приложение Pip.");
         lv_obj_align(l, LV_ALIGN_CENTER, 0, 70);
         return;
     }
@@ -392,7 +392,7 @@ static void offline(lv_obj_t *scr, int icon, const char *name)
     int pic = icon == ICON_BELL ? 0 : icon == ICON_MUSIC ? 1 : 2;
     th_cells(scr, cells, th_pattern(cells, pics[pic], 10, 196, 88, 11, 9, th->text));
     th_text_at(scr, th->body, th->text, "нет связи", -1, 214);
-    lv_obj_t *l = th_text_at(scr, th->tiny, th->dim, "нужен iphone\nи bluetooth le", -1, 257);
+    lv_obj_t *l = th_text_at(scr, th->tiny, th->dim, "подключите телефон\nпо bluetooth", -1, 257);
     lv_obj_set_style_text_line_space(l, 4, 0);
     lv_obj_t *row = lv_obj_create(scr);
     lv_obj_remove_style_all(row);
@@ -847,7 +847,7 @@ void phone_music_open(lv_obj_t *scr)
         mu.foot = footer(scr, "", 375);
     }
     if (ph.link == PHONE_ON && ph.host == HOST_ON) /* both here: a tap sends the music app to the other one */
-        th_text_at(scr, th->tiny, th_mute(), mu.pc ? "тап: iphone" : "тап: компьютер", -1, TH_TERMINAL ? 330 : 318);
+        th_text_at(scr, th->tiny, th_mute(), mu.pc ? "тап: телефон" : "тап: компьютер", -1, TH_TERMINAL ? 330 : 318);
     /* the volume plate over the title while it changes (the computer's: what the last key did) */
     uint32_t plate = TH_TERMINAL ? th->text : th->panel, ink = TH_TERMINAL ? th->bg : th->text;
     mu.vol = th_box(scr, SCR / 2 - 130, 108, 260, 92, th->radius ? 18 : 0, plate);
@@ -1315,14 +1315,14 @@ static void bt_update(lv_timer_t *t)
     (void)t;
     phone_bt_t s = {0};
     if (bt.query) bt.query(&s);
-    static const char *const who[3] = {"iphone", "компьютер", "отладка"};
+    static const char *const who[3] = {"телефон", "компьютер", "отладка"};
     for (int r = 0; r < 3; r++) {
         const phone_peer_t *p = NULL;
         for (int i = 0; i < s.n; i++)
-            if (s.peer[i].role == r) p = &s.peer[i];
+            if (s.peer[i].role == r || (r == PEER_PHONE && s.peer[i].role == PEER_ANDROID)) p = &s.peer[i];
         char a[64], d[128], d2[96] = "";
         bool good = p && p->encrypted && (r != PEER_PHONE || p->ready);
-        snprintf(a, sizeof a, "%s%s", who[r], good ? "" : p ? " · подключается" : ""); /* the colour says it too */
+        snprintf(a, sizeof a, "%s%s", p && p->role == PEER_ANDROID ? "Android" : who[r], good ? "" : p ? " · подключается" : ""); /* the colour says it too */
         if (!p) snprintf(d, sizeof d, "%s", r == PEER_DEBUG ? "не подключена" : "не подключён");
         else {
             int k = snprintf(d, sizeof d, "%s", p->encrypted ? "шифр" : "без шифра");
