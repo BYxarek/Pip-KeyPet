@@ -19,6 +19,8 @@ enum {
     PHONE_SHUTTER,      /* HID consumer key "volume up": the Camera app's shutter */
     PHONE_PAIR_OK,      /* the passkey matches */
     PHONE_PAIR_CANCEL,
+    PHONE_CAMERA_LENS,  /* Android only: 0 rear, 1 front */
+    PHONE_RECORDER,     /* Android only: 0 status, 1 start, 2 stop */
     PHONE_CMD_COUNT
 };
 
@@ -28,6 +30,11 @@ void phone_note(uint32_t uid, const char *app, const char *title, const char *te
 void phone_note_gone(uint32_t uid);
 void phone_call(uint32_t uid, const char *name, const char *kind);             /* name NULL: the call is over */
 void phone_track(const char *title, const char *artist, int dur_s, float pos_s, bool playing); /* title NULL: nothing */
+void phone_android(bool available);
+void phone_recording(int state, uint32_t seconds);
+void phone_recorder_open(lv_obj_t *scr);
+void phone_recorder_close(void);
+bool phone_recorder_button(int id);
 void phone_volume(float v);                                                     /* 0..1 */
 
 /* ---------- UI -> host ---------- */

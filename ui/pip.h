@@ -39,6 +39,9 @@ bool pip_dev_on(void);
 void pip_dev_note(const char *line);      /* the host's line for the HUD: memory, the panel */
 void pip_power(int seconds);             /* fall asleep (screen off, no drawing) after this long left alone; 0 = never */
 int pip_power_after(void);
+void pip_manual_sleep(void);
+bool pip_manual_sleeping(void);
+bool pip_sleep_button(int id);
 void pip_hold_awake(bool on);              /* an app that is there to be looked at keeps him awake */
 int pip_display_level(void);               /* the panel: 0 off, 25 dimmed (about to sleep), 100 */
 void pip_eco(bool on);                     /* energy saving: fewer frames, the eyes ignore the tilt, no listening for breath or bangs */

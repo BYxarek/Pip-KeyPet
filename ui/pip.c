@@ -328,7 +328,10 @@ void pip_note(void)
 /* lying face down the screen goes dark a second after he falls asleep; turned over, or a button, wakes it */
 #define DARK_AFTER_S 1.0f
 #define DARK_AGAIN_S 5.0f /* woken by a button while still face down: dark again after this */
-bool pip_display_on(void) { return !s.dark; }
+static bool manual_sleep;
+
+bool pip_display_on(void) { return !manual_sleep && !s.dark; }
+bool pip_manual_sleeping(void) { return manual_sleep; }
 
 /* Power: left alone for a while (no touch, no button, not picked up, nothing from the phone) the screen dims, then goes
    dark and the face stops drawing - the face and the panel are most of the battery. A touch, a button, picking him up
@@ -343,17 +346,47 @@ static struct {
 void pip_power(int seconds) { pw.after = seconds < 0 ? 0 : seconds, pw.idle = 0; }
 int pip_power_after(void) { return pw.after; }
 void pip_hold_awake(bool on) { pw.hold = on; }
-int pip_display_level(void) { return s.dark ? 0 : pw.dim ? 25 : 100; }
+int pip_display_level(void) { return !pip_display_on() ? 0 : pw.dim ? 25 : 100; }
 
 static void light_up(void)
 {
+    if (manual_sleep) return;
     pw.idle = 0, pw.dozed = pw.dim = false;
     s.dark = false;
     s.dark_in = s.imu.face_down && FEAT(PIP_F_FACEDOWN) ? DARK_AGAIN_S : 0;
 }
 
+static uint32_t sleep_press;
+static bool sleep_press_pending;
+
+void pip_manual_sleep(void)
+{
+    manual_sleep = true;
+    sleep_press_pending = false;
+    s.dark = true;
+    s.dark_in = 0;
+    s.touching = s.petting = false;
+    pet_event(&s.pet, PET_SLEEP);
+}
+
+bool pip_sleep_button(int id)
+{
+    if (!manual_sleep) return false;
+    if (id == 0) { /* navigation / power button */
+        if (sleep_press_pending && lv_tick_elaps(sleep_press) <= 500) {
+            manual_sleep = false;
+            light_up();
+            pet_event(&s.pet, PET_WAKE);
+        }
+        sleep_press = lv_tick_get();
+        sleep_press_pending = manual_sleep;
+    } else sleep_press_pending = false;
+    return true;
+}
+
 void pip_seen(void)
 {
+    if (manual_sleep) return;
     light_up();
     int r = pet_event(&s.pet, PET_SEEN); /* back after hours alone: glad, or sulking if he felt left */
     if (r >= 0) react(r, 3.0f, r == PIP_HURT ? "sulks" : "glad you're back"), s.greet_t = 1.2f;
@@ -418,6 +451,7 @@ void pip_key(char k)
 
 void pip_imu(float ax, float ay, float az, float dt)
 {
+    if (manual_sleep) return;
     int ev = imu_feed(&s.imu, ax, ay, az, dt);
     /* picked up? gravity, smoothed, against how he lay when he dozed off */
     float k = fminf(1, dt * 5);
@@ -986,6 +1020,7 @@ static void tick_cb(lv_timer_t *t)
 /* tap = poke, press and stroke = pet, press and hold = Pip looks at the finger */
 static void touch_cb(lv_event_t *e)
 {
+    if (manual_sleep) return;
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
         lv_point_t p;

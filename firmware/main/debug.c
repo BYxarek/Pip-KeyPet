@@ -242,9 +242,9 @@ static void config(void)
     ui_lock();
     profile_t *snapshot = profile_buf;
     *snapshot = profile;
-    append(&b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"feat\":[",
+    append(&b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"sleep\":%d,\"feat\":[",
            esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(),
-           theme_index(), phone_privacy());
+           theme_index(), phone_privacy(), pip_manual_sleeping());
     for (int f = 0; f < PIP_F_COUNT; f++) append(&b, "%s%d", f ? "," : "", pip_feature_on(f));
     ui_unlock();
     append(&b, "],\"first\":"); JSON_FIELD(&b, snapshot->first);
@@ -358,7 +358,7 @@ static void command(debug_line_t *input)
         else shell_home();
     } else if (!strcmp(c, "open") && n > 1) shell_open(arg[1]);
     else if (!strcmp(c, "home")) shell_home();
-    else if (!strcmp(c, "btn") && n > 1) shell_button((int)a1), shell_button_up((int)a1); /* a press, let go at once */
+    else if (!strcmp(c, "btn") && n > 1 && !pip_manual_sleeping()) shell_button((int)a1), shell_button_up((int)a1); /* a press, let go at once */
     else if (!strcmp(c, "meet")) pip_meet();
     else if (!strcmp(c, "update")) shell_updating(); /* the panel flashes next */
     else if (!strcmp(c, "dev")) pip_dev(n > 1 ? a1 != 0 : !pip_dev_on()); /* the developer overlay */

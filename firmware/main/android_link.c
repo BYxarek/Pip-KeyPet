@@ -14,7 +14,7 @@
 #include "nvs.h"
 #include "os/os_mbuf.h"
 
-enum { LINK = 1, NOTE, GONE, TRACK, CALL, CALL_END, CLOCK, VOLUME, UNLINK,
+enum { LINK = 1, NOTE, GONE, TRACK, CALL, CALL_END, CLOCK, VOLUME, UNLINK, RECORDING,
        OTA_BEGIN = 32, OTA_DATA, OTA_FINISH, OTA_ABORT };
 enum { PACKET_LIMIT = 512, EVENT_LIMIT = 182 };
 static _Atomic uint16_t peer = BLE_HS_CONN_HANDLE_NONE;
@@ -154,7 +154,8 @@ int android_link_write(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
 bool android_link_command(int command, uint32_t uid)
 {
     uint16_t conn = android_link_peer();
-    if (conn == BLE_HS_CONN_HANDLE_NONE || command > PHONE_SHUTTER) return false;
+    if (conn == BLE_HS_CONN_HANDLE_NONE ||
+        (command > PHONE_SHUTTER && command != PHONE_CAMERA_LENS && command != PHONE_RECORDER)) return false;
     uint8_t result[] = {command, uid, uid >> 8, uid >> 16, uid >> 24};
     struct os_mbuf *packet = ble_hs_mbuf_from_flat(result, sizeof result);
     if (packet) ble_gatts_notify_custom(conn, android_link_tx, packet);
@@ -206,6 +207,9 @@ static void show_event(const uint8_t *p, uint16_t size)
             }
         }
         break;
+    case RECORDING:
+        if (size == 6 && p[5] <= 3) phone_recording(p[5], le32(p + 1));
+        break;
     case VOLUME:
         if (size == 2 && p[1] <= 100) phone_volume(p[1] / 100.0f);
         break;
@@ -220,6 +224,7 @@ void android_link_poll(bool apple_ready)
         if (shown_peer != BLE_HS_CONN_HANDLE_NONE || current_peer != BLE_HS_CONN_HANDLE_NONE)
             phone_link(PHONE_OFF, 0); /* clear the previous phone's content */
         phone_link(current_peer != BLE_HS_CONN_HANDLE_NONE || apple_ready ? PHONE_ON : PHONE_OFF, 0);
+        phone_android(current_peer != BLE_HS_CONN_HANDLE_NONE);
         shown_peer = current_peer;
         shown_generation = current_generation;
     }

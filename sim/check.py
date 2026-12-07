@@ -256,6 +256,18 @@ ok &= check("1-minute timer rings: back to Pip, surprised", st["screen"] == "pip
 _, st = run("0.3:S 1.0:S 1.8:S 2.5:S 3.3:S 4.0:S", 4.5)
 ok &= check("shaken three times in a row -> dull for a while", st["mood"] == "dull" and st["reaction"] == "shaken", st)
 
+# Manual sleep is selected on the board. Touch and motion cannot interrupt it.
+manual = "0.05:H1 0.2:ostyle 0.6:d233,112 0.65:u"
+for inputs, expected in (
+        (" 1:d233,235 1.05:u 1.3:a0,0,-1 2.4:a0,1,0", "0"),
+        (" 1:P", "0"),
+        (" 1:P 1.8:P", "0"),
+        (" 1:B 1.2:B", "0"),
+        (" 1:P 1.2:P", "1")):
+    _, st = run(manual + inputs, 3.0)
+    ok &= check(f"manual sleep ({inputs.strip()}): display={expected}",
+                st["screen"] == "pip" and st["display"] == expected, st)
+
 # themes: picked in the Style app, the list menu, and every app opening in every theme
 _, st = run("0.05:H3 0.2:ostyle 0.5:d233,194 0.55:u 0.9:P", 1.4)
 ok &= check("Style app (Диагностика): tap Приборка, top button applies -> theme 1", st["theme"] == "1" and st["screen"] == "menu", st)

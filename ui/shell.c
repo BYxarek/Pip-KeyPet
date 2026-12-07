@@ -664,6 +664,7 @@ void shell_home(void)
    back to Pip from the menu, back to the menu from an app unless the app uses it. */
 void shell_button(int id)
 {
+    if (pip_sleep_button(id)) return;
     bool dark = !pip_display_on();
     pip_seen();
     if (dark) return; /* the press that wakes the screen does nothing else */

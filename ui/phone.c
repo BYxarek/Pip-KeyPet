@@ -54,7 +54,7 @@ void phone_on_command(void (*cb)(int, uint32_t)) { ph.cb = cb; }
 const char *phone_command_name(int cmd)
 {
     static const char *const names[PHONE_CMD_COUNT] = {"note_dismiss", "call_answer", "call_decline", "play_pause", "next",
-                                                       "prev", "vol_up", "vol_down", "shutter", "pair_ok", "pair_cancel"};
+                                                       "prev", "vol_up", "vol_down", "shutter", "pair_ok", "pair_cancel", "camera_lens", "recorder"};
     return cmd >= 0 && cmd < PHONE_CMD_COUNT ? names[cmd] : "";
 }
 
@@ -907,6 +907,86 @@ void phone_volume(float v) /* while the finger is on it ours wins: the phone's e
     mu_update(NULL);
 }
 
+/* ================= Android recorder ================= */
+
+static bool android_phone;
+static struct {
+    lv_obj_t *status, *action;
+    lv_timer_t *timer;
+    uint32_t seconds, at, queried;
+    int state;
+    bool awaiting;
+} recorder;
+
+void phone_recording(int state, uint32_t seconds)
+{
+    recorder.state = state;
+    recorder.seconds = seconds;
+    recorder.at = lv_tick_get();
+    recorder.awaiting = false;
+}
+
+void phone_android(bool available)
+{
+    android_phone = available;
+    phone_recording(0, 0);
+}
+
+static void recorder_refresh(lv_timer_t *timer)
+{
+    (void)timer;
+    if (android_phone && lv_tick_elaps(recorder.queried) >= 2000) {
+        recorder.queried = lv_tick_get();
+        send(PHONE_RECORDER, 0);
+    }
+    uint32_t seconds = recorder.seconds + lv_tick_elaps(recorder.at) / 1000;
+    char time[48];
+    snprintf(time, sizeof time, "Запись %02lu:%02lu", (unsigned long)(seconds / 60), (unsigned long)(seconds % 60));
+    const char *status = !android_phone ? "Подключи Pip на Android" :
+        recorder.awaiting && lv_tick_elaps(recorder.at) < 4000 ? "Ждём телефон…" :
+        recorder.state == 2 ? time : recorder.state == 3 ? "Ошибка записи" :
+        recorder.state == 1 ? "Готов к записи" : "Разреши запись в Pip";
+    lv_label_set_text(recorder.status, th_label(status));
+    bool enabled = android_phone && recorder.state != 0 && (!recorder.awaiting || lv_tick_elaps(recorder.at) >= 4000);
+    lv_obj_set_flag(recorder.action, LV_OBJ_FLAG_HIDDEN, !enabled);
+    lv_label_set_text(lv_obj_get_child(recorder.action, 0), th_label(recorder.state == 2 ? "Остановить" : "Начать запись"));
+}
+
+static void recorder_action(lv_event_t *event)
+{
+    (void)event;
+    if (!android_phone || recorder.state == 0 || (recorder.awaiting && lv_tick_elaps(recorder.at) < 4000)) return;
+    recorder.awaiting = true;
+    recorder.at = recorder.queried = lv_tick_get();
+    send(PHONE_RECORDER, recorder.state == 2 ? 2 : 1);
+    recorder_refresh(NULL);
+}
+
+void phone_recorder_open(lv_obj_t *scr)
+{
+    ph.app = "recorder";
+    th_header(scr, "диктофон телефона", 72);
+    recorder.status = th_text_at(scr, th->small, th->text, "", -1, 180);
+    recorder.action = th_button_at(scr, 101, 240, 264, "Начать запись", true, recorder_action);
+    recorder.queried = lv_tick_get() - 2000;
+    recorder.timer = lv_timer_create(recorder_refresh, 250, NULL);
+    recorder_refresh(NULL);
+}
+
+void phone_recorder_close(void)
+{
+    if (recorder.timer) lv_timer_delete(recorder.timer);
+    recorder.timer = NULL;
+    ph.app = NULL;
+}
+
+bool phone_recorder_button(int id)
+{
+    if (id != PIP_BTN_PWR) return false;
+    recorder_action(NULL);
+    return true;
+}
+
 /* ================= camera: the phone's shutter, now or after a countdown ================= */
 
 enum { CAM_RING = 0, CAM_DISC = 28, CAM_CORNERS = 28 + 97, CAM_N = 28 + 97 + 20 };
@@ -917,6 +997,8 @@ static struct {
     th_cell_t cells[CAM_N], cd[CD_N];
     lv_timer_t *timer;
     int delay, left_ms, total_ms;
+    bool front;
+    lv_obj_t *lenses[2];
     uint32_t start;
 } cam = {.delay = 1};
 
@@ -937,6 +1019,22 @@ static void cam_chip(lv_event_t *e)
 {
     cam.delay = (int)(intptr_t)lv_event_get_user_data(e);
     cam_chips();
+}
+
+static void cam_lenses(void)
+{
+    for (int i = 0; i < 2; ++i) {
+        const char *label = i ? (cam.front ? "[X] Передняя" : "Передняя") :
+            (cam.front ? "Задняя" : "[X] Задняя");
+        lv_label_set_text(lv_obj_get_child(cam.lenses[i], 0), th_label(label));
+    }
+}
+
+static void cam_lens(lv_event_t *event)
+{
+    cam.front = lv_event_get_target(event) == cam.lenses[1];
+    cam_lenses();
+    send(PHONE_CAMERA_LENS, cam.front);
 }
 
 static void cam_shoot(void)
@@ -1028,13 +1126,18 @@ void phone_camera_open(lv_obj_t *scr)
         }
     cam.grid = th_cells(r, cam.cells, n);
     }
-    lv_obj_set_style_text_letter_space(th_text_at(r, th->tiny, th_mute(), "таймер", -1, 273), 2, 0);
+    if (android_phone) {
+        cam.lenses[0] = th_button_at(r, 54, 263, 174, "Задняя", false, cam_lens);
+        cam.lenses[1] = th_button_at(r, 238, 263, 174, "Передняя", false, cam_lens);
+        cam_lenses();
+        send(PHONE_CAMERA_LENS, cam.front);
+    } else lv_obj_set_style_text_letter_space(th_text_at(r, th->tiny, th_mute(), "таймер", -1, 273), 2, 0);
     lv_obj_t *row = lv_obj_create(r);
     lv_obj_remove_style_all(row);
     lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(row, 10, 0);
-    lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 300);
+    lv_obj_align(row, LV_ALIGN_TOP_MID, 0, android_phone ? 320 : 300);
     static const char *const names[3] = {"выкл", "3 с", "10 с"};
     for (int i = 0; i < 3; i++) {
         lv_obj_t *c = cam.chips[i] = lv_obj_create(row);

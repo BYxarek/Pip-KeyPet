@@ -1568,9 +1568,17 @@ static bool style_button(int id)
     return true;
 }
 
+static void sleep_pick(lv_event_t *e)
+{
+    (void)e;
+    shell_home();
+    pip_manual_sleep();
+}
+
 static void style_open_term(lv_obj_t *scr)
 {
-    th_header(scr, "пип-01 // стиль", 40);
+    th_header(scr, "пип-01 // настройки", 40);
+    th_button_at(scr, 113, 90, 240, "Сон", false, sleep_pick);
     st.focus = theme_index();
     style_list();
     for (int k = 0; k < st.n; k++) {
@@ -1598,7 +1606,8 @@ static void style_open_term(lv_obj_t *scr)
 static void style_open(lv_obj_t *scr)
 {
     if (TH_TERMINAL) { style_open_term(scr); return; }
-    lv_obj_t *title = th_text(scr, th->body, th->text, "Стиль");
+    lv_obj_t *title = th_text(scr, th->body, th->text, "Настройки");
+    th_button_at(scr, 113, 92, 240, "Сон", false, sleep_pick);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 50);
     style_list();
     for (int k = 0; k < st.n; k++) {
@@ -1607,7 +1616,7 @@ static void style_open(lv_obj_t *scr)
         lv_obj_remove_event_cb(b, style_pick);
         lv_obj_add_event_cb(b, style_pick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_obj_set_width(b, 240);
-        lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 108 + k * 66);
+        lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 145 + k * 52);
     }
 }
 
@@ -2334,13 +2343,15 @@ const app_t apps[] = {
      .button = sw_button, .awake = true},
     {.id = "torch", .name = "Фонарик", .icon = ICON_TORCH, .color = 0xFFD600, .open = torch_open, .awake = true},
     {.id = "games", .name = "Игры", .icon = ICON_GAME, .color = 0xDB34F2, .open = games_open},
-    {.id = "style", .name = "Стиль", .icon = ICON_THEME, .color = 0x3CD3FE, .open = style_open, .button = style_button},
+    {.id = "style", .name = "Настройки", .icon = ICON_THEME, .color = 0x3CD3FE, .open = style_open, .button = style_button},
     {.id = "notify", .name = "Уведомления", .icon = ICON_BELL, .color = 0xFF375F, .open = phone_notify_open, .close = phone_notify_close,
      .button = phone_notify_button},
     {.id = "music", .name = "Музыка", .icon = ICON_MUSIC, .color = 0xFF375F, .open = phone_music_open, .close = phone_music_close,
      .button = phone_music_button},
     {.id = "camera", .name = "Камера", .icon = ICON_CAMERA, .color = 0x30D158, .open = phone_camera_open, .close = phone_camera_close,
      .button = phone_camera_button, .awake = true},
+    {.id = "recorder", .name = "Диктофон", .icon = ICON_NOISE, .color = 0xFF375F, .open = phone_recorder_open,
+     .close = phone_recorder_close, .button = phone_recorder_button},
     {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close},
     {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
      .button = phone_remote_button,
