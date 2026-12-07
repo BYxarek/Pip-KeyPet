@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.camera.core.CameraSelector
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -30,6 +33,12 @@ import org.json.JSONObject
 class MainActivity : ComponentActivity() {
     private var requestedAction: String? = null
     private var showCamera by mutableStateOf(false)
+    private var lens by mutableIntStateOf(CameraSelector.LENS_FACING_BACK)
+    private var appTheme by mutableStateOf("system")
+    private val cameraSelection: (Boolean) -> Unit = { front ->
+        lens = if (front) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+        openCamera()
+    }
     private var cameraControls: CameraControls? = null
     private var cameraStatus by mutableStateOf<JSONObject?>(null)
     private var permissionMessage by mutableStateOf<String?>(null)
@@ -50,6 +59,10 @@ class MainActivity : ComponentActivity() {
         if (allowed) showCamera = true
         else permissionMessage = "Разрешите доступ к камере в настройках Android."
     }
+    private val microphone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) armRecorder()
+        else permissionMessage = "Для диктофона разрешите доступ к микрофону."
+    }
     private val pushPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         val credentials = pendingPush
         pendingPush = null
@@ -66,12 +79,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pushEnabled = PipPush.enabled(this)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-        )
+        applyTheme(getPreferences(MODE_PRIVATE).getString("theme", "system") ?: "system")
         setContent {
             val state by PipService.state.collectAsStateWithLifecycle()
+            val recorder by PipRecorder.status.collectAsStateWithLifecycle()
+            val dark = appTheme == "dark" || (appTheme == "system" && androidx.compose.foundation.isSystemInDarkTheme())
             val panel = remember { AstryxPanel(this, ::dispatch) }
             val stableData = remember(state.moods, state.knobs, state.history) {
                 Triple(JSONArray(state.moods.map { JSONArray(listOf(it.first, it.second)) }),
@@ -79,8 +91,8 @@ class MainActivity : ComponentActivity() {
             }
             DisposableEffect(panel) { onDispose { panel.destroy() } }
             BackHandler(enabled = showCamera) { closeCamera() }
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                if (showCamera) PipCamera(Modifier.fillMaxWidth().weight(1.6f)) { controls ->
+            Column(Modifier.fillMaxSize().background(if (dark) Color(0xFF171717) else Color.White).safeDrawingPadding()) {
+                if (showCamera) PipCamera(Modifier.fillMaxWidth().weight(1.6f), lens, { lens = it }) { controls ->
                     cameraControls = controls
                     val next = JSONObject().put("status", controls.status)
                         .put("canFlip", controls.canFlip).put("canCapture", controls.canCapture)
@@ -97,6 +109,9 @@ class MainActivity : ComponentActivity() {
                 put("phoneReady", state.phoneReady)
                 put("updateReady", state.updateReady)
                 put("config", state.config)
+                put("savingSettings", state.savingSettings)
+                put("appTheme", appTheme)
+                put("recorder", recorder)
                 put("telemetry", state.telemetry)
                 put("tune", state.tune)
                 put("moods", stableData.first)
@@ -117,11 +132,50 @@ class MainActivity : ComponentActivity() {
         if (PipService.savedAddress(this) != null && PipService.active == null && hasBluetooth()) startLink(null)
     }
 
+    override fun onStart() {
+        super.onStart()
+        PipService.panelVisible = true
+    }
+
+    override fun onStop() {
+        PipService.panelVisible = false
+        super.onStop()
+    }
+
+    override fun onPause() {
+        if (PipService.selectLens === cameraSelection) PipService.selectLens = null
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        PipService.selectLens = cameraSelection
+        applyTheme(appTheme)
         if (hasBluetooth()) permissionMessage = null
         notificationAccess = getSystemService(android.app.NotificationManager::class.java)
             .isNotificationListenerAccessGranted(android.content.ComponentName(this, PhoneCompanion::class.java))
+    }
+
+    private fun applyTheme(mode: String) {
+        appTheme = mode
+        val transparent = android.graphics.Color.TRANSPARENT
+        val style = SystemBarStyle.auto(transparent, transparent) { resources ->
+            mode == "dark" || (mode == "system" &&
+                resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES)
+        }
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+    }
+
+    private fun openCamera() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) showCamera = true
+        else camera.launch(Manifest.permission.CAMERA)
+    }
+
+    private fun armRecorder() {
+        if (!PipService.state.value.phoneReady) return
+        runCatching { startForegroundService(Intent(this, PipRecorder::class.java)) }
+            .onFailure { permissionMessage = "Не удалось включить диктофон." }
     }
 
     private fun closeCamera() {
@@ -140,8 +194,16 @@ class MainActivity : ComponentActivity() {
             }
             "disconnect" -> if (state.progress == null || state.progress == 100) startLink(PipService.ACTION_STOP)
             "notificationAccess" -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            "camera" -> if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
-                showCamera = true else camera.launch(Manifest.permission.CAMERA)
+            "camera" -> openCamera()
+            "theme" -> payload.optString("mode").takeIf { it in setOf("light", "dark", "system") }?.let {
+                getPreferences(MODE_PRIVATE).edit().putString("theme", it).apply()
+                applyTheme(it)
+            }
+            "armRecorder" -> if (state.phoneReady && PipRecorder.active == null) {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) armRecorder()
+                else microphone.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            "disarmRecorder" -> PipRecorder.active?.stopSelf()
             "closeCamera" -> closeCamera()
             "flipCamera" -> cameraControls?.flip?.invoke()
             "capture" -> cameraControls?.capture?.invoke()
@@ -152,8 +214,8 @@ class MainActivity : ComponentActivity() {
             "clearBattery" -> if (state.linked) service?.send("bat clear")
             "loadDiagnostics" -> if (state.linked) service?.loadDiagnostics()
             "loadHistory" -> if (state.linked) service?.loadHistory()
-            "diagnostic" -> if (state.linked) diagnosticCommand(payload.optString("command"), state)?.let { service?.send(it) }
-            "display", "feature", "privacy", "badge", "link" -> if (state.linked && service != null)
+            "diagnostic" -> if (state.linked && !state.savingSettings) diagnosticCommand(payload.optString("command"), state)?.let { service?.send(it) }
+            "display", "power", "eco", "feature", "privacy", "badge", "link" -> if (state.linked && service != null && !state.savingSettings)
                 savePanelSetting(service, action, payload)
             "enablePush" -> if (!pushEnabled && !pushBusy && pendingPush == null) {
                 val credentials = payload.optString("server").trim() to payload.optString("secret").trim()

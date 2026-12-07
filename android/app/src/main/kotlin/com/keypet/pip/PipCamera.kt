@@ -19,13 +19,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @Composable
-internal fun PipCamera(modifier: Modifier, controls: (CameraControls) -> Unit) {
+internal fun PipCamera(modifier: Modifier, lens: Int, selectLens: (Int) -> Unit, controls: (CameraControls) -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val executor = remember(context) { ContextCompat.getMainExecutor(context) }
     val previewView = remember(context) { PreviewView(context) }
     var capture by remember { mutableStateOf<ImageCapture?>(null) }
-    var lens by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var canFlip by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("Запускаем камеру…") }
     val takePhoto = photo@{
@@ -70,15 +70,19 @@ internal fun PipCamera(modifier: Modifier, controls: (CameraControls) -> Unit) {
                     val cameraProvider = future.get()
                     provider = cameraProvider
                     val requested = CameraSelector.Builder().requireLensFacing(lens).build()
-                    val selector = if (cameraProvider.hasCamera(requested)) requested else
-                        if (cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) CameraSelector.DEFAULT_BACK_CAMERA
-                        else CameraSelector.DEFAULT_FRONT_CAMERA
+                    val opposite = if (lens == CameraSelector.LENS_FACING_BACK) CameraSelector.DEFAULT_FRONT_CAMERA
+                        else CameraSelector.DEFAULT_BACK_CAMERA
+                    canFlip = cameraProvider.hasCamera(opposite)
+                    if (!cameraProvider.hasCamera(requested)) {
+                        status = "Выбранная камера недоступна"
+                        return@addListener
+                    }
                     val display = Preview.Builder().build()
                     val result = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
                     preview = display
                     image = result
                     display.setSurfaceProvider(previewView.surfaceProvider)
-                    cameraProvider.bindToLifecycle(owner, selector, display, result)
+                    cameraProvider.bindToLifecycle(owner, requested, display, result)
                     capture = result
                     status = "Спуск с Пипа или с экрана телефона"
                 } catch (_: Exception) {
@@ -95,10 +99,10 @@ internal fun PipCamera(modifier: Modifier, controls: (CameraControls) -> Unit) {
         }
     }
     val flip = {
-        if (!busy) lens = if (lens == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT
-            else CameraSelector.LENS_FACING_BACK
+        if (!busy && canFlip) selectLens(if (lens == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT
+            else CameraSelector.LENS_FACING_BACK)
     }
-    val cameraControls = CameraControls(status, !busy, capture != null && !busy, flip, takePhoto)
+    val cameraControls = CameraControls(status, canFlip && !busy, capture != null && !busy, flip, takePhoto)
     SideEffect { controls(cameraControls) }
     AndroidView(factory = { previewView }, modifier = modifier)
 }

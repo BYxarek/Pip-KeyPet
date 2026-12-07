@@ -50,6 +50,7 @@ internal data class PanelState(
     val phoneReady: Boolean = false,
     val updateReady: Boolean = false,
     val config: JSONObject? = null,
+    val savingSettings: Boolean = false,
     val telemetry: JSONObject? = null,
     val tune: JSONObject? = null,
     val moods: List<Pair<Int, String>> = emptyList(),
@@ -97,6 +98,8 @@ class PipService : Service() {
         internal var active: PipService? = null
             private set
         internal var shutter: (() -> Unit)? = null
+        internal var selectLens: ((Boolean) -> Unit)? = null
+        internal var panelVisible = false
 
         internal fun savedAddress(context: Context): String? =
             context.getSharedPreferences("pip", MODE_PRIVATE).getString("address", null)
@@ -153,6 +156,7 @@ class PipService : Service() {
     }
 
     override fun onDestroy() {
+        PipRecorder.active?.stopSelf()
         scope.cancel()
         session?.let { runCatching { it.close() } }
         if (active == this) active = null
@@ -227,6 +231,7 @@ class PipService : Service() {
                 }
                 connection(if (retry == 2_000L) "Подключаем Пипа" else "Переподключаем Пипа")
                 var current: PipGatt? = null
+                var sync: Job? = null
                 try {
                     val device = checkNotNull(adapter).getRemoteDevice(address)
                     val lines = PanelLines(::onLine)
@@ -242,7 +247,25 @@ class PipService : Service() {
                     link.open()
                     mutable.update { it.copy(linked = true, updateReady = link.hasCompanion) }
                     connection("Пип подключён")
-                    link.sendPanel("config")
+                    sync = launch {
+                        while (isActive) {
+                            if (!upgrading && (panelVisible || mutable.value.config == null)) {
+                                try {
+                                    commands.withLock {
+                                        if (!upgrading && session === link) readConfig(link)
+                                    }
+                                } catch (_: TimeoutCancellationException) {
+                                    link.close()
+                                    break
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    if (!link.disconnected.isCompleted) report(e.message)
+                                }
+                            }
+                            delay(2_500)
+                        }
+                    }
                     retry = 2_000L
                     if (link.hasCompanion) {
                         try {
@@ -279,9 +302,11 @@ class PipService : Service() {
                 } catch (e: Exception) {
                     connection(e.message ?: "Ждём Пипа")
                 } finally {
+                    sync?.cancel()
                     if (session === current) {
                         session = null
                         mutable.update { it.copy(linked = false, phoneReady = false, updateReady = false, config = null, telemetry = null) }
+                        PipRecorder.active?.stopSelf()
                         PhoneCompanion.listener?.resetLink()
                         configReply?.cancel()
                         batteryRows = null
@@ -309,27 +334,39 @@ class PipService : Service() {
     }
 
     internal fun save(commandsToSend: List<String>, verify: (JSONObject) -> Boolean) {
+        if (upgrading || mutable.value.savingSettings) return
+        val link = session ?: return
+        mutable.update { it.copy(savingSettings = true, message = null) }
         scope.launch {
-            if (upgrading) return@launch
             try {
                 commands.withLock {
-                    val link = checkNotNull(session) { "Сначала подключите Пипа" }
+                    check(session === link && !upgrading) { "Связь с Пипом изменилась" }
                     commandsToSend.forEach { link.sendPanel(it) }
-                    val result = CompletableDeferred<JSONObject>()
-                    configReply = result
-                    try {
-                        link.sendPanel("config")
-                        val snapshot = withTimeout(6_000) { result.await() }
-                        check(verify(snapshot)) { "Пип вернул другие значения. Прочитайте настройки и повторите." }
-                    } finally {
-                        configReply = null
-                    }
+                    val snapshot = readConfig(link)
+                    check(verify(snapshot)) { "Пип вернул другие значения. Повторите изменение." }
                 }
                 report("Сохранено в Пипе")
             } catch (e: Exception) {
-                if (e is CancellationException && e !is TimeoutCancellationException) throw e
-                report(e.message ?: "Пип не подтвердил настройки")
+                if (e is CancellationException && e !is TimeoutCancellationException && session === link) throw e
+                report(if (e is TimeoutCancellationException) "Пип не подтвердил настройки вовремя"
+                    else e.message ?: "Пип не подтвердил настройки")
+            } finally {
+                mutable.update { it.copy(savingSettings = false) }
             }
+        }
+    }
+
+    private suspend fun readConfig(link: PipGatt): JSONObject {
+        val result = CompletableDeferred<JSONObject>()
+        configReply = result
+        try {
+            link.sendPanel("config")
+            return withTimeout(6_000) { result.await() }
+        } catch (e: TimeoutCancellationException) {
+            link.close() // A late reply must not confirm a later save.
+            throw e
+        } finally {
+            configReply = null
         }
     }
 
@@ -425,13 +462,17 @@ class PipService : Service() {
         if (!mutable.value.phoneReady || data.size != 5 || upgrading) return
         val command = data[0].toInt()
         val uid = ByteBuffer.wrap(data, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
-        if (command == 8) shutter?.invoke()
-        else PhoneCompanion.listener?.command(command, uid)
+        when (command) {
+            8 -> shutter?.invoke()
+            11 -> if (uid in 0..1) selectLens?.invoke(uid == 1)
+            12 -> if (uid in 0..2) PipRecorder.active?.command(uid) ?: relay { packet(10, 0) + byteArrayOf(0) }
+            else -> PhoneCompanion.listener?.command(command, uid)
+        }
     }
 
     fun updateFirmware(uri: Uri) {
         val link = session ?: return
-        if (!mutable.value.phoneReady || upgrading) return
+        if (!mutable.value.phoneReady || upgrading || mutable.value.savingSettings) return
         upgrading = true
         mutable.update { it.copy(progress = 0, message = "Проверяем файл прошивки") }
         scope.launch {

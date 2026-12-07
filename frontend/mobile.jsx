@@ -8,8 +8,12 @@ import {Heading, Text} from '@astryxdesign/core/Text';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {Selector} from '@astryxdesign/core/Selector';
+import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Slider} from '@astryxdesign/core/Slider';
 import {Switch} from '@astryxdesign/core/Switch';
+import {Spinner} from '@astryxdesign/core/Spinner';
+import {Theme} from '@astryxdesign/core/theme';
+import {themes, defaultThemeSlug} from './astryx-themes.js';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Frame, Metrics, Navigation, Section} from './ui.jsx';
 import {NativeDiagnostics} from './mobile-diagnostics.jsx';
@@ -25,7 +29,7 @@ const send = (action, data = {}) => window.PipNative?.postMessage(JSON.stringify
 const act = (action, data) => () => send(action, data);
 
 function Choice({label, options, value, onChange}) {
-  return <Selector label={label} options={options.map(([id, label]) => ({value: String(id), label}))}
+  return <Selector label={label} presentation="bottom-sheet" options={options.map(([id, label]) => ({value: String(id), label}))}
     value={String(value)} onChange={v => onChange(Number(v))} width="100%"/>;
 }
 
@@ -44,17 +48,23 @@ function Device({state}) {
 }
 
 function Display({config}) {
-  const power = Number(config.power ?? 30), bright = Number(config.bright ?? 80), theme = Number(config.theme ?? 1);
-  const eco = flag(config.eco);
-  const [values, setValues] = useState({power, bright: Math.min(100, Math.max(10, bright)), theme, eco});
+  const bright = Number(config.bright ?? 80), theme = Number(config.theme ?? 1);
+  const [values, setValues] = useState({bright: Math.min(100, Math.max(10, bright)), theme});
   const update = key => value => setValues(old => ({...old, [key]: value}));
-  return <Section title="Экран и питание">
-    <Choice label="Время до сна" value={values.power} options={sleep} onChange={update('power')}/>
+  return <Section title="Экран Пипа">
     <Choice label="Оформление" value={values.theme} options={[[1,'Приборка'],[3,'Диагностика']]} onChange={update('theme')}/>
     <Slider label="Яркость" min={10} max={100} value={values.bright} onChange={update('bright')}
       formatValue={v => v + '%'} valueDisplay="text" width="100%"/>
-    <Switch label="Энергосбережение" value={values.eco} onChange={update('eco')}/>
-    <Button label="Сохранить настройки" variant="primary" onClick={act('display', values)}/>
+    <Button label="Сохранить настройки экрана" variant="primary" onClick={act('display', values)}/>
+  </Section>;
+}
+
+function Power({config}) {
+  return <Section title="Сон и питание" description={flag(config.sleep) ?
+    'Пип спит. Дважды нажмите верхнюю кнопку на брелоке, чтобы его разбудить.' : undefined}>
+    <Choice label="Автоматический сон" value={config.power ?? 30} options={sleep}
+      onChange={power => send('power', {power})}/>
+    <Switch label="Энергосбережение" value={flag(config.eco)} onChange={value => send('eco', {value})}/>
   </Section>;
 }
 
@@ -94,18 +104,23 @@ function Profile({config}) {
 
 function Phone({state}) {
   return <VStack gap={4}>
-    <Section title="Телефон и Пип" description={state.phoneReady ? 'Телефонные функции подключены' :
-      'Для уведомлений, музыки и звонков нужен защищённый Bluetooth-канал.'}>
+    <Section title="Уведомления" description={state.phoneReady ? undefined :
+      'Подключите Пипа по Bluetooth и подтвердите сопряжение.'}>
       <Text>{state.notificationAccess ? 'Доступ к уведомлениям разрешён' : 'Разрешите доступ к уведомлениям телефона.'}</Text>
       <Button label="Доступ к уведомлениям" onClick={act('notificationAccess')}/>
-      <Button label="Открыть камеру" variant="primary" onClick={act('camera')}/>
-      <Text type="supporting">Откройте «Камера» на Пипе. Снимок появится в галерее телефона.</Text>
-    </Section>
-    {state.config && <Section title="Что видно на Пипе">
-      <Choice label="Уведомления" value={state.config.privacy ?? 1}
+      {state.config && <Choice label="Текст уведомлений на Пипе" value={state.config.privacy ?? 1}
         options={[[1,'Скрывать текст до открытия'],[0,'Показывать сразу'],[2,'Не показывать']]}
-        onChange={value => send('privacy', {value})}/>
-    </Section>}
+        onChange={value => send('privacy', {value})}/>}
+    </Section>
+    <Section title="Камера" description="Выберите заднюю или переднюю камеру на Пипе. Снимки появятся в галерее телефона.">
+      <Button label="Открыть камеру" variant="primary" onClick={act('camera')}/>
+    </Section>
+    <Section title="Диктофон" description="Разрешите управление с Пипа. Записи сохраняются в Music/Pip.">
+      <Text aria-live="polite">{['Выключен', 'Готов к записи', 'Идёт запись', 'Ошибка записи'][state.recorder ?? 0]}</Text>
+      {state.recorder
+        ? <Button label="Выключить диктофон" onClick={act('disarmRecorder')}/>
+        : <Button label="Разрешить запись с Пипа" isDisabled={!state.phoneReady} onClick={act('armRecorder')}/>}
+    </Section>
   </VStack>;
 }
 
@@ -172,7 +187,8 @@ function Mobile() {
   const config = state.config;
   if (!window.PipNative) return <Frame><Section title="Обновите Android System WebView"
     description="Пип использует встроенный WebView для отображения панели."/></Frame>;
-  return <Frame width="52rem">
+  const busy = Boolean(state.savingSettings);
+  return <Theme theme={themes[defaultThemeSlug]} mode={state.appTheme ?? 'system'}><Frame width="52rem">
     {state.camera ? <Section title="Камера" description={state.camera.status}>
       <HStack gap={2} wrap="wrap">
         <Button label="Назад" onClick={act('closeCamera')}/>
@@ -191,16 +207,25 @@ function Mobile() {
         setPage(value);
       }}/>
       {state.message && <Text aria-live="polite">{state.message}</Text>}
-      <section id="pip-page-device" role="tabpanel" aria-label="Брелок" hidden={page !== 'device'}><VStack gap={4}>
+      {busy && <Spinner size="lg" label="Пип применяет настройки…"/>}
+      <section id="pip-page-device" role="tabpanel" aria-label="Брелок" hidden={page !== 'device'} inert={busy}><VStack gap={4}>
         <Device state={state}/>
-        {config && <><Display key={JSON.stringify([config.power, config.bright, config.theme, config.eco])}
+        <Section title="Оформление приложения">
+          <SegmentedControl label="Цветовая тема" layout="fill" value={state.appTheme ?? 'system'}
+            onChange={mode => send('theme', {mode})}>
+            <SegmentedControlItem value="system" label="Системная"/>
+            <SegmentedControlItem value="light" label="Светлая"/>
+            <SegmentedControlItem value="dark" label="Тёмная"/>
+          </SegmentedControl>
+        </Section>
+        {config && <><Power config={config}/><Display key={JSON.stringify([config.bright, config.theme])}
           config={config}/><Reactions config={config}/></>}
       </VStack></section>
-      <section id="pip-page-profile" role="tabpanel" aria-label="Профиль" hidden={page !== 'profile'}><Profile config={config}/></section>
-      <section id="pip-page-phone" role="tabpanel" aria-label="Телефон" hidden={page !== 'phone'}><Phone state={state}/></section>
-      <section id="pip-page-service" role="tabpanel" aria-label="Сервис" hidden={page !== 'service'}><Service state={state}/></section>
+      <section id="pip-page-profile" role="tabpanel" aria-label="Профиль" hidden={page !== 'profile'} inert={busy}><Profile config={config}/></section>
+      <section id="pip-page-phone" role="tabpanel" aria-label="Телефон" hidden={page !== 'phone'} inert={busy}><Phone state={state}/></section>
+      <section id="pip-page-service" role="tabpanel" aria-label="Сервис" hidden={page !== 'service'} inert={busy}><Service state={state}/></section>
     </>}
-  </Frame>;
+  </Frame></Theme>;
 }
 
-mount(<Mobile/>);
+mount(<Mobile/>, false);

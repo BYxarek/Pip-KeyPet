@@ -5,18 +5,21 @@ import org.json.JSONObject
 internal fun savePanelSetting(service: PipService, action: String, data: JSONObject) {
     when (action) {
         "display" -> {
-            val seconds = data.optInt("power", -1)
             val brightness = data.optInt("bright", -1)
             val theme = data.optInt("theme", -1)
-            val eco = data.optBoolean("eco")
-            if (seconds !in setOf(0, 15, 30, 60, 120, 300) || brightness !in 10..100 || theme !in setOf(1, 3)) {
-                service.report("Выберите допустимые настройки экрана")
-                return
+            if (brightness !in 10..100 || theme !in setOf(1, 3)) return
+            service.save(listOf("bright $brightness", "theme $theme")) {
+                it.optInt("bright") == brightness && it.optInt("theme") == theme
             }
-            service.save(listOf("power $seconds", "bright $brightness", "theme $theme", "eco " + if (eco) 1 else 0)) {
-                it.optInt("power") == seconds && it.optInt("bright") == brightness &&
-                    it.optInt("theme") == theme && it.flag("eco") == eco
-            }
+        }
+        "power" -> {
+            val seconds = data.optInt("power", -1)
+            if (seconds !in setOf(0, 15, 30, 60, 120, 300)) return
+            service.save(listOf("power $seconds")) { it.optInt("power") == seconds }
+        }
+        "eco" -> {
+            val enabled = data.optBoolean("value")
+            service.save(listOf("eco " + if (enabled) 1 else 0)) { it.flag("eco") == enabled }
         }
         "feature" -> {
             val index = data.optInt("index", -1)
@@ -54,7 +57,7 @@ internal fun savePanelSetting(service: PipService, action: String, data: JSONObj
 private val staticCommands = setOf("dev 0", "dev 1", "auto", "meet", "feed", "play", "sleep", "wake", "rare",
     "game 0", "game 1", "game 2", "btn 0", "btn 1", "home")
 private val boardApps = setOf("clock", "care", "qr", "noise", "badge", "timer", "stopwatch", "torch", "games",
-    "style", "notify", "music", "camera", "bt", "remote", "ball", "xo", "eight", "coin", "dice", "maze")
+    "style", "notify", "music", "camera", "recorder", "bt", "remote", "ball", "xo", "eight", "coin", "dice", "maze")
 
 internal fun diagnosticCommand(command: String, state: PanelState): String? {
     if (command in staticCommands) return command
