@@ -113,12 +113,17 @@ function Flash({active}) {
     setError('');
     try {
       const response = await fetch(releaseApi, {signal: AbortSignal.timeout(12000)});
+      if (response.status === 429 || (response.status === 403 && response.headers.get('X-RateLimit-Remaining') === '0')) {
+        throw new Error('GitHub временно ограничил число запросов. Повторите проверку позже.');
+      }
       if (!response.ok) throw new Error('GitHub ответил HTTP ' + response.status);
       const items = await response.json();
       if (!Array.isArray(items)) throw new Error('GitHub вернул неверный список релизов');
       setReleases(items);
     } catch (e) {
-      setError(e.message || 'Не удалось получить релизы GitHub');
+      setError(e instanceof TypeError || e.name === 'TimeoutError'
+        ? 'Не удалось связаться с GitHub. Проверьте подключение к интернету и повторите попытку.'
+        : e.message || 'Не удалось получить релизы GitHub');
     } finally { setLoading(false); }
   };
   useEffect(() => {

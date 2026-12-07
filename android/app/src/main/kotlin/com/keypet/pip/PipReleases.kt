@@ -1,6 +1,7 @@
 package com.keypet.pip
 
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -76,7 +77,11 @@ internal object PipReleases {
         request.readTimeout = 20_000
         request.setRequestProperty("User-Agent", "Pip-KeyPet Android")
         try {
-            check(request.responseCode == 200) { "GitHub ответил HTTP " + request.responseCode }
+            val status = request.responseCode
+            if ((status == 403 && request.getHeaderField("X-RateLimit-Remaining") == "0") || status == 429) {
+                error("GitHub временно ограничил число запросов. Повторите проверку позже.")
+            }
+            check(status == 200) { "GitHub ответил HTTP $status" }
             return request.inputStream.use { input ->
                 val output = ByteArrayOutputStream()
                 val chunk = ByteArray(8192)
@@ -88,6 +93,8 @@ internal object PipReleases {
                 }
                 output.toByteArray()
             }
+        } catch (e: IOException) {
+            throw IOException("Не удалось связаться с GitHub. Проверьте подключение к интернету и повторите попытку.", e)
         } finally {
             request.disconnect()
         }
