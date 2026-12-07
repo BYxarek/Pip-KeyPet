@@ -21,7 +21,7 @@ static _Atomic uint16_t peer = BLE_HS_CONN_HANDLE_NONE;
 static atomic_uint generation;
 static atomic_bool background;
 static atomic_int reboot_pending;
-static QueueHandle_t events;
+static QueueHandle_t events, clock_event;
 static uint16_t shown_peer = BLE_HS_CONN_HANDLE_NONE;
 static unsigned shown_generation;
 static esp_ota_handle_t ota;
@@ -43,6 +43,7 @@ static uint32_t le32(const uint8_t *p)
 void android_link_init(void)
 {
     events = xQueueCreate(24, sizeof(phone_event_t));
+    clock_event = xQueueCreate(1, sizeof(phone_event_t));
     nvs_handle_t settings;
     uint8_t enabled = 0;
     if (nvs_open("keypet", NVS_READONLY, &settings) == ESP_OK) {
@@ -148,6 +149,11 @@ int android_link_write(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
     if (!events || size > EVENT_LIMIT) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     phone_event_t event = {.generation = atomic_load(&generation), .size = size};
     memcpy(event.bytes, bytes, size);
+    if (bytes[0] == CLOCK) {
+        if (size != 7) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        /* Latest correction wins even when notification traffic fills the queue. */
+        return clock_event && xQueueOverwrite(clock_event, &event) == pdTRUE ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
     return xQueueSend(events, &event, 0) == pdTRUE ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
@@ -202,8 +208,7 @@ static void show_event(const uint8_t *p, uint16_t size)
             int16_t zone = (uint16_t)p[5] | (uint16_t)p[6] << 8;
             if (now >= 1704067200 && zone >= -720 && zone <= 840) {
                 struct timeval tv = {.tv_sec = now};
-                settimeofday(&tv, NULL);
-                tz_min = zone;
+                if (settimeofday(&tv, NULL) == 0) tz_min = zone;
             }
         }
         break;
@@ -229,6 +234,9 @@ void android_link_poll(bool apple_ready)
         shown_generation = current_generation;
     }
     phone_event_t event;
+    if (clock_event && xQueueReceive(clock_event, &event, 0) == pdTRUE &&
+        shown_peer != BLE_HS_CONN_HANDLE_NONE && event.generation == shown_generation)
+        show_event(event.bytes, event.size);
     for (int i = 0; events && i < 4 && xQueueReceive(events, &event, 0) == pdTRUE; ++i)
         if (shown_peer != BLE_HS_CONN_HANDLE_NONE && event.generation == shown_generation)
             show_event(event.bytes, event.size);

@@ -1022,13 +1022,12 @@ static void game_close(void)
 }
 
 /* ================= maze: tilt the ball from the top left corner to the mark in the bottom right ================= */
-/* Four sizes, each solved maze leads to a bigger one; the top button deals a new one. The walls are one A8 image in
+/* Each solved maze leads to a bigger one; the top button deals a new one. The walls are one A8 image in
    the theme's ink, drawn once a maze; the ball and the mark are small objects. The physics is ui/maze.c. */
 
 #define MZ_SIDE 308                /* the maze's square, centred: its corners stay inside the round glass */
 #define MZ_IMG (MZ_SIDE + 12)      /* the walls' image, with room for their thickness round the edge */
 #define MZ_PUSH 1100               /* px/s^2 for a tilt of 1 g */
-static const int mz_sizes[] = {6, 8, 10, 12};
 static struct {
     maze_t m;
     lv_obj_t *walls, *ball, *goal, *label;
@@ -1057,7 +1056,7 @@ static void mz_fill(float x0, float y0, float x1, float y1) /* a rectangle, its 
 
 static void mz_draw(void)
 {
-    static float r[MAZE_MAX * MAZE_MAX * 2 + MAZE_MAX * 2][4];
+    static float r[MAZE_MAX_WALLS][4];
     lv_draw_buf_clear(mz_buf, NULL);
     int n = maze_rects(&mz.m, r, sizeof r / sizeof r[0]);
     const float o = (MZ_IMG - MZ_SIDE) / 2.0f; /* the maze's corner in the image */
@@ -1086,7 +1085,7 @@ static void mz_place(lv_obj_t *o, float x, float y) /* centre an object on a maz
 
 static void mz_new(void)
 {
-    maze_new(&mz.m, mz_sizes[mz.level], MZ_SIDE, lv_rand(1, 0x7FFFFFFF));
+    maze_new(&mz.m, maze_level_cells(mz.level), MZ_SIDE, lv_rand(1, 0x7FFFFFFF));
     mz.next_in = 0;
     mz_draw();
     int d = (int)(mz.m.r * 2), g = (int)(mz.m.c * 0.44f);
@@ -1095,8 +1094,8 @@ static void mz_new(void)
     mz_place(mz.goal, (mz.m.n - 0.5f) * mz.m.c, (mz.m.n - 0.5f) * mz.m.c);
     mz_place(mz.ball, mz.m.x, mz.m.y);
     char s[48];
-    if (TH_TERMINAL) snprintf(s, sizeof s, "пип-01 // лабиринт %d/4", mz.level + 1);
-    else snprintf(s, sizeof s, "уровень %d", mz.level + 1);
+    if (TH_TERMINAL) snprintf(s, sizeof s, "лабиринт %d/%d", mz.level + 1, MAZE_LEVEL_COUNT);
+    else snprintf(s, sizeof s, "уровень %d/%d", mz.level + 1, MAZE_LEVEL_COUNT);
     lv_label_set_text(mz.label, th_label(s));
 }
 
@@ -1106,7 +1105,10 @@ static void mz_tick(lv_timer_t *t)
     float dt = fminf(lv_tick_elaps(mz.last) / 1000.0f, 0.05f); /* never more than half a cell a frame: see maze_test */
     mz.last = lv_tick_get();
     if (mz.next_in > 0) { /* solved: a moment to see it, then a bigger one */
-        if ((mz.next_in -= dt) <= 0) mz.level = mz.level + 1 < 4 ? mz.level + 1 : 3, mz_new();
+        if ((mz.next_in -= dt) <= 0) {
+            if (mz.level + 1 < MAZE_LEVEL_COUNT) mz.level++;
+            mz_new();
+        }
         return;
     }
     maze_step(&mz.m, mz.gx * MZ_PUSH, mz.gy * MZ_PUSH, dt);
@@ -1824,14 +1826,16 @@ static const char *const eight_says[] = {
     "Мне кажется — да", "Вероятнее всего", "Хорошие перспективы", "Знаки говорят — да", "Да",
     "Пока не ясно, попробуй снова", "Спроси позже", "Лучше не рассказывать", "Сейчас нельзя предсказать", "Сконцентрируйся и спроси опять",
     "Даже не думай", "Мой ответ — нет", "По моим данным — нет", "Перспективы не очень хорошие", "Весьма сомнительно",
+    "Точно получится", "Я за", "Похоже на успех", "Скорее всего, да", "Да, действуй", "Можно рассчитывать", "Всё складывается", "Есть хороший шанс", "Да, но не спеши", "Ответ положительный", "Пока рано судить", "Дай себе время", "Нужно больше ясности", "Задай вопрос иначе", "Всё ещё может измениться", "Вряд ли", "Лучше не рисковать", "Скорее нет", "Поищи другой путь", "Шансов мало",
 };
 
 static struct {
     lv_obj_t *ball, *eight, *tri, *says;
     lv_draw_buf_t *tri_buf;
     float rest;
+    int last_answer;
     bool asking;
-} e8;
+} e8 = {.last_answer = -1};
 
 static void e8_shake_exec(void *o, int32_t v) /* the ball rocks, less and less */
 {
@@ -1850,7 +1854,11 @@ static void e8_reveal(lv_anim_t *a)
 {
     (void)a;
     lv_obj_add_flag(e8.eight, LV_OBJ_FLAG_HIDDEN);
-    lv_label_set_text(e8.says, th_label(eight_says[lv_rand(0, sizeof eight_says / sizeof eight_says[0] - 1)]));
+    const int count = sizeof eight_says / sizeof eight_says[0];
+    int answer = lv_rand(0, count - (e8.last_answer >= 0 ? 2 : 1));
+    if (e8.last_answer >= 0 && answer >= e8.last_answer) answer++;
+    e8.last_answer = answer;
+    lv_label_set_text(e8.says, th_label(eight_says[answer]));
     lv_obj_remove_flag(e8.tri, LV_OBJ_FLAG_HIDDEN);
     lv_anim_t b;
     lv_anim_init(&b);

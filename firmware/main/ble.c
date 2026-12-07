@@ -302,16 +302,20 @@ static void command(int cmd, uint32_t uid)
 static int cts_tz = -10000;
 static int on_read(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg)
 {
+    if (conn != b.conn) return 0;
     uint8_t v[10] = {0};
     uint16_t n = 0;
     if (!err->status && attr) ble_hs_mbuf_to_flat(attr->om, v, sizeof v, &n);
-    if (!err->status && arg == &b.lt && n >= 2) cts_tz = ((int8_t)v[0] + v[1]) * 15; /* zone and DST, in 15 min units */
-    if (!err->status && arg == &b.ct && n >= 7) {
+    if (!err->status && arg == &b.lt && n >= 2) {
+        int base = (int8_t)v[0], dst = v[1];
+        if (base >= -48 && base <= 56 && (dst == 0 || dst == 2 || dst == 4 || dst == 8))
+            cts_tz = (base + dst) * 15;
+    }
+    if (!err->status && arg == &b.ct && n >= 7 && !android_link_active()) {
         struct tm t = {.tm_year = (v[0] | v[1] << 8) - 1900, .tm_mon = v[2] - 1, .tm_mday = v[3], .tm_hour = v[4], .tm_min = v[5], .tm_sec = v[6]};
         int zone = cts_tz > -10000 ? cts_tz : tz_min;
         struct timeval tv = {.tv_sec = mktime(&t) - zone * 60}; /* the phone tells local time; the system keeps UTC */
-        settimeofday(&tv, NULL);
-        tz_min = zone;
+        if (settimeofday(&tv, NULL) == 0) tz_min = zone;
         ESP_LOGI(TAG, "time from the iPhone: %04d-%02d-%02d %02d:%02d, UTC%+d min", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, zone);
     }
     if (err->status != BLE_HS_EDONE) step();
@@ -437,7 +441,10 @@ static void step(void)
             started = b.eu && !ble_gattc_write_flat(b.conn, b.eu, track, sizeof track, on_written, NULL);
             break;
         }
-        case 14: started = b.lt && !ble_gattc_read(b.conn, b.lt, on_read, &b.lt); break;
+        case 14:
+            cts_tz = -10000;
+            started = b.lt && !ble_gattc_read(b.conn, b.lt, on_read, &b.lt);
+            break;
         case 15: started = b.ct && !ble_gattc_read(b.conn, b.ct, on_read, &b.ct); break;
         case 16:
             if (!b.ns && !b.eu && !b.ct && b.retries++ < 3) { /* nothing at all: the phone was not ready to be asked yet */

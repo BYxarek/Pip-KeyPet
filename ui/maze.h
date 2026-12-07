@@ -4,7 +4,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define MAZE_MAX 12
+#define MAZE_MAX 22
+#define MAZE_LEVEL_COUNT 14
+#define MAZE_MAX_WALLS ((MAZE_MAX + 1) * (MAZE_MAX + 1))
+
+/* Zero-based level. The last size remains in play after the last level. */
+int maze_level_cells(int level);
 
 typedef struct {
     int n;                             /* cells a side */

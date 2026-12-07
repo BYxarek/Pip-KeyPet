@@ -46,13 +46,24 @@ static void cell_moves(const maze_t *m, int *ci, int *cj, const char *what)
 
 int main(void)
 {
-    static const int sizes[] = {6, 8, 10, 12};
+    int previous = 0;
+    for (int level = 0; level < MAZE_LEVEL_COUNT; level++) {
+        int n = maze_level_cells(level);
+        CHECK(n > previous, "level %d: size %d must be greater than %d", level, n, previous);
+        previous = n;
+    }
+    CHECK(MAZE_LEVEL_COUNT >= 14 && previous == MAZE_MAX && maze_level_cells(MAZE_LEVEL_COUNT) == previous,
+          "expected at least fourteen sizes, with the final size clamped");
     uint32_t rng = 12345;
-    for (int s = 0; s < 4; s++)
+    for (int s = 0; s < MAZE_LEVEL_COUNT; s++)
         for (uint32_t seed = 1; seed <= 12; seed++) {
             maze_t m;
-            maze_new(&m, sizes[s], 308, seed * 7919);
+            const int size = maze_level_cells(s);
+            maze_new(&m, size, 308, seed * 7919);
             solve(&m);
+            float walls[MAZE_MAX_WALLS][4];
+            CHECK(maze_rects(&m, walls, MAZE_MAX_WALLS) == (size + 1) * (size + 1),
+                  "n=%d: some walls are missing from the drawing", size);
             /* steered: tilt toward the next cell of the way, as a hand would, never more than about one g */
             int ci = 0, cj = 0, k = path_n - 1;
             float t = 0;
@@ -64,16 +75,16 @@ int main(void)
                 maze_step(&m, ax, ay, 1 / 60.0f);
                 cell_moves(&m, &ci, &cj, "steered");
             }
-            CHECK(maze_done(&m), "n=%d seed %u: the steered ball did not get out in 2 min", sizes[s], seed);
+            CHECK(maze_done(&m), "n=%d seed %u: the steered ball did not get out in 2 min", size, seed);
             /* shaken: hard random pushes, slow frames now and then, the ball always going the legal way */
-            maze_new(&m, sizes[s], 308, seed);
+            maze_new(&m, size, 308, seed);
             ci = cj = 0, moves = 0;
             for (int f = 0; f < 3000; f++) {
                 float ax = ((int)(rng = rng * 1664525u + 1013904223u) >> 8) % 6000, ay = ((int)(rng = rng * 1664525u + 1013904223u) >> 8) % 6000;
                 maze_step(&m, ax, ay, f % 7 ? 1 / 60.0f : 0.05f); /* the app clamps a frame to 50 ms: at most 0.6 cells */
                 cell_moves(&m, &ci, &cj, "shaken");
             }
-            CHECK(moves > 30, "n=%d seed %u: the shaken ball hardly moved (%d cells)", sizes[s], seed, moves);
+            CHECK(moves > 30, "n=%d seed %u: the shaken ball hardly moved (%d cells)", size, seed, moves);
         }
     puts("maze_test ok");
     return 0;

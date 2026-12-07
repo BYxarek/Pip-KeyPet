@@ -486,8 +486,9 @@ static void sensors_task(void *arg)
         pet_t snapshot;
 
         ui_lock();
+        ble_phone_poll();
         static bool real_time;
-        if (!real_time && time(NULL) > 1735689600) { /* the iPhone just set the real clock */
+        if (!real_time && time(NULL) > 1735689600) { /* the phone just set the real clock */
             real_time = true;
             size_t n;
             const pet_t *pet = pip_pet_state(&n);
@@ -503,7 +504,6 @@ static void sensors_task(void *arg)
         }
         /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
            (a long press is the PMU's own power off) */
-        ble_phone_poll();
         if (boot_prev && !boot) shell_button(PIP_BTN_BOOT);
         if (!boot_prev && boot) shell_button_up(PIP_BTN_BOOT); /* let go: the remote scrolls while it is held */
         if (pwr) shell_button(PIP_BTN_PWR);
@@ -1105,7 +1105,8 @@ void app_main(void)
     configASSERT(batlog_mutex);
     voice_on_sound(wake_audio);
     xTaskCreate(audio_task, "audio", 4096, NULL, 6, &audio_handle);
-    xTaskCreate(sensors_task, "sensors", 4096, NULL, 5, NULL);
+    /* The navigation button can open the largest maze from this task. */
+    xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL);
     batlog_load();
     ble_start();
     debug_start();

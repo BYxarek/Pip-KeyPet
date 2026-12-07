@@ -21,13 +21,20 @@ bool maze_wall(const maze_t *m, int i, int j, int side)
     }
 }
 
+int maze_level_cells(int level)
+{
+    if (level < 0) level = 0;
+    if (level >= MAZE_LEVEL_COUNT) level = MAZE_LEVEL_COUNT - 1;
+    return level < 4 ? 6 + 2 * level : 9 + level;
+}
+
 void maze_new(maze_t *m, int n, float side, uint32_t seed)
 {
     memset(m, 0, sizeof *m);
     m->n = n < 2 ? 2 : n > MAZE_MAX ? MAZE_MAX : n;
     n = m->n;
     m->c = side / n;
-    m->t = m->c > 30 ? 5 : 4;
+    m->t = m->c > 30 ? 5 : fminf(4, m->c * 0.2f);
     m->r = fminf(m->c * 0.3f, 11);
     memset(m->right, 1, sizeof m->right), memset(m->down, 1, sizeof m->down);
     /* depth-first: walk to a random unvisited neighbour knocking the wall down, back up when stuck */
