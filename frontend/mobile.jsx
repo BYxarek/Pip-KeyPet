@@ -19,6 +19,7 @@ import {Frame, Metrics, Navigation, Section} from './ui.jsx';
 import {NativeDiagnostics} from './mobile-diagnostics.jsx';
 import {mount} from './mount.jsx';
 import {VersionButton} from './version-button.jsx';
+import {ReleasePicker} from './releases.jsx';
 import pipIcon from '../docs/icons/pip-192.png';
 
 const pages = [['device','Брелок'],['profile','Профиль'],['phone','Телефон'],['service','Сервис']];
@@ -147,20 +148,31 @@ function Push({state}) {
   </Section>;
 }
 
-function Service({state}) {
+function Service({state, active}) {
   const [confirm, setConfirm] = useState(null);
+  const flashing = state.progress != null && state.progress !== 100;
+  const ready = Boolean(state.appVersion);
+  useEffect(() => { if (active && ready && !state.releases) send('checkUpdates'); }, [active, ready]);
   return <VStack gap={4}>
-    <Section title="Обновление прошивки" description={state.updateReady ? 'Выберите файл keypet.bin для ESP32-S3.' :
-      'Для обновлений по Bluetooth сначала установите прошивку с поддержкой Android по USB.'}>
-      <Button label="Выбрать прошивку" variant="primary" onClick={() => setConfirm('firmware')}
-        isDisabled={!state.phoneReady || (state.progress != null && state.progress !== 100)}/>
+    <Section title="Обновления GitHub">
+      <Button label="Проверить обновления" isLoading={state.releaseBusy} isDisabled={flashing} onClick={act('checkUpdates')}/>
+      {state.releaseError && <Text aria-live="polite">{state.releaseError}</Text>}
+    </Section>
+    <Section title="Приложение">
+      <ReleasePicker releases={state.releases} type="app" installed={state.appVersion}
+        onInstall={asset => send('downloadUpdate', {tag: asset.tag, asset: asset.asset})} installLabel="Скачать APK с GitHub" disabled={flashing}/>
+    </Section>
+    <Section title="Прошивка Пипа" description={state.phoneReady ?
+      'Выберите версию для записи по Bluetooth.' : 'Подключите Пипа по Bluetooth для установки.'}>
+      <ReleasePicker releases={state.releases} type="ota" installed={state.config?.ver}
+        onInstall={state.phoneReady ? setConfirm : undefined} installLabel="Установить на Пипа"
+        disabled={flashing || state.savingSettings}/>
       {state.progress != null && <ProgressBar label="Запись прошивки" value={state.progress} width="100%"/>}
     </Section>
-    <Push state={state}/>
     {confirm && <AlertDialog isOpen onOpenChange={open => { if (!open) setConfirm(null); }}
-      title="Обновить Пипа?" description="Оставьте брелок рядом и обеспечьте питание на время записи."
-      cancelLabel="Отмена" actionLabel="Выбрать файл" actionVariant="primary"
-      onAction={() => { send('firmware'); setConfirm(null); }}/>}
+      title={'Установить ' + confirm.label + '?'} description="Оставьте брелок рядом и обеспечьте питание на время записи."
+      cancelLabel="Отмена" actionLabel="Загрузить и установить" actionVariant="primary"
+      onAction={() => { send('installFirmware', {tag: confirm.tag, asset: confirm.asset}); setConfirm(null); }}/>}
   </VStack>;
 }
 
@@ -175,6 +187,7 @@ function DebugMenu({state, onClose}) {
         <Button label="Очистить" variant="ghost" onClick={() => setConfirm(true)} isDisabled={!state.linked}/>
       </HStack>
     </Section>
+    <Push state={state}/>
     <NativeDiagnostics state={state} send={send}/>
     {confirm && <AlertDialog isOpen onOpenChange={open => { if (!open) setConfirm(false); }}
       title="Очистить журнал батареи?" description="Записи о заряде будут удалены из памяти брелока."
@@ -241,7 +254,7 @@ function Mobile() {
       </VStack></section>
       <section id="pip-page-profile" role="tabpanel" aria-label="Профиль" hidden={page !== 'profile'} inert={busy}><Profile config={config}/></section>
       <section id="pip-page-phone" role="tabpanel" aria-label="Телефон" hidden={page !== 'phone'} inert={busy}><Phone state={state}/></section>
-      <section id="pip-page-service" role="tabpanel" aria-label="Сервис" hidden={page !== 'service'} inert={busy}><Service state={state}/></section>
+      <section id="pip-page-service" role="tabpanel" aria-label="Сервис" hidden={page !== 'service'} inert={busy}><Service state={state} active={page === 'service'}/></section>
       {debugEnabled && <section id="pip-page-dev" tabIndex={-1} role="tabpanel" aria-label="Диагностика" hidden={page !== 'dev'} inert={busy}>
         {page === 'dev' && <DebugMenu state={state} onClose={closeDebug}/>}
       </section>}

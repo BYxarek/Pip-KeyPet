@@ -38,19 +38,14 @@ export function startPwa() {
     if (value) localStorage.setItem('pip-panel-token', value);
     else localStorage.removeItem('pip-panel-token');
   }
-  async function api(path, body, key = token()) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    let response;
-    try {
-      response = await fetch('./api/' + path, {
+  async function api(path, body, key = token(), timeout = 8000) {
+    const response = await fetch('./api/' + path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {Authorization: 'Bearer ' + key, ...(body === undefined ? {} : {'Content-Type': 'application/json'})},
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: 'no-store',
-        signal: controller.signal,
-      });
-    } finally { clearTimeout(timeout); }
+      signal: AbortSignal.timeout(timeout),
+    });
     if (!response.ok) {
       const detail = await response.json().catch(() => ({}));
       throw new Error(detail.error || 'Шлюз не ответил (' + response.status + ')');

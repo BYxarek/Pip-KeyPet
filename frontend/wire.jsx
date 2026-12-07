@@ -68,6 +68,7 @@ export function WireSlider({id, label, min, max, initial, step, formatValue}) {
 }
 
 export const progress = field('progress', '0');
+export const boardVersion = field('board-version', '');
 export function FirmwareProgress() {
   const value = useSyncExternalStore(progress.subscribe, () => progress.value);
   return <ProgressBar label="Запись прошивки" value={parseFloat(value)} width="100%"/>;

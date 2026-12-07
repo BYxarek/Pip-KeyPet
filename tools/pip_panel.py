@@ -3,15 +3,19 @@
 """Pip PWA, authenticated single-board USB gateway and push sender."""
 import argparse
 import base64
+from functools import lru_cache
 from collections import deque
 from contextlib import closing
+import hashlib
 import hmac
+import io
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import queue
+import re
 import secrets
 import sqlite3
 import ssl
@@ -21,9 +25,60 @@ import tempfile
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
+from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
+RELEASE_REPO = "BYxarek/Pip-KeyPet"
+USB_ASSETS = {"keypet-c-usb.zip", "keypet-rust-usb.zip"}
+USB_PARTS = (
+    (0, "bootloader/bootloader.bin", 0x8000),
+    (0x8000, "partition_table/partition-table.bin", 0x1000),
+    (0xF000, "ota_data_initial.bin", 0x2000),
+    (0x20000, "keypet.bin", 4 * 1024 * 1024),
+)
+
+def github_bytes(url, maximum):
+    with urlopen(Request(url, headers={"User-Agent": "Pip-KeyPet USB gateway"}), timeout=15) as response:
+        data = response.read(maximum + 1)
+    if len(data) > maximum:
+        raise ValueError("Файл с GitHub больше допустимого")
+    return data
+
+
+def github_firmware(tag, name):
+    if not isinstance(tag, str) or not isinstance(name, str):
+        raise ValueError("Выберите архив C или Rust из релиза Pip")
+    return cached_github_firmware(tag, name)
+
+
+@lru_cache(maxsize=3)
+def cached_github_firmware(tag, name):
+    if (len(tag) > 64 or
+            not re.fullmatch(r"v?[0-9]+(?:[.][0-9]+){1,2}(?:-[a-zA-Z0-9.]+)?", tag)
+            or name not in USB_ASSETS):
+        raise ValueError("Выберите архив C или Rust из релиза Pip")
+    release = json.loads(github_bytes(f"https://api.github.com/repos/{RELEASE_REPO}/releases/tags/{tag}", 512 * 1024))
+    asset = next((item for item in release["assets"] if item["name"] == name and item["state"] == "uploaded"), None)
+    if release.get("draft") or asset is None or not 0 < asset["size"] <= 5 * 1024 * 1024:
+        raise ValueError("Подходящий архив в релизе отсутствует")
+    data = github_bytes(f"https://github.com/{RELEASE_REPO}/releases/download/{tag}/{name}", asset["size"])
+    digest = asset.get("digest")
+    if len(data) != asset["size"] or digest and digest != "sha256:" + hashlib.sha256(data).hexdigest():
+        raise ValueError("Файл с GitHub не совпал с описанием релиза")
+    with ZipFile(io.BytesIO(data)) as archive:
+        parts = []
+        for address, path, limit in USB_PARTS:
+            entry = archive.getinfo(path)
+            if not 0 < entry.file_size <= limit:
+                raise ValueError("Неподходящий размер части прошивки")
+            part = archive.read(entry)
+            if address == 0x20000 and (len(part) < 1024 or part[0] != 0xE9 or part[12:14] != bytes((9, 0)) or part[80:87] != b"keypet\0"):
+                raise ValueError("Архив не содержит образ Pip для ESP32-S3")
+            parts.append({"address": address, "data": base64.b64encode(part).decode("ascii")})
+    return parts
+
 WEB_PUSH_HOSTS = {
     "fcm.googleapis.com", "android.googleapis.com", "updates.push.services.mozilla.com",
     "web.push.apple.com", "web.push.microsoft.com",
@@ -282,7 +337,7 @@ class Board:
         while True:
             port = self.detect()
             with self.lock:
-                flashing = self.flash["running"]
+                flashing = self.flash.get("writing", False)
             if not port or flashing:
                 self.check_offline()
                 time.sleep(1)
@@ -292,13 +347,13 @@ class Board:
             link.dtr = link.rts = False
             try:
                 with self.lock:
-                    if self.flash["running"]:
+                    if self.flash.get("writing"):
                         continue
                     link.open()
                     self.socket = link
                     link.write(b"names\ntune\nconfig\n")
                 buffer = bytearray()
-                while not self.flash["running"]:
+                while not self.flash.get("writing"):
                     buffer.extend(link.read(4096))
                     while (end := buffer.find(b"\n")) >= 0:
                         if 2 < end <= 16_384 and buffer[:1] == b"@":
@@ -316,7 +371,7 @@ class Board:
                     link.close()
             time.sleep(1)
 
-    def start_flash(self):
+    def start_flash(self, release=None):
         if not hasattr(self, "serial"):
             raise RuntimeError("USB-шлюз выключен")
         port = self.detect()
@@ -326,23 +381,31 @@ class Board:
             if self.flash["running"]:
                 raise RuntimeError("Запись уже идёт")
             self.flash = {"running": True, "result": None}
-            if self.socket:
-                try:
-                    self.socket.write(b"update\n")
-                except OSError:
-                    pass
-        threading.Thread(target=self.write_flash, args=(port,), daemon=True).start()
+        threading.Thread(target=self.write_flash, args=(port, release), daemon=True).start()
 
-    def write_flash(self, port):
+    def write_flash(self, port, release):
         result = "error"
+        message = None
+        writing = False
         try:
+            if release:
+                parts = github_firmware(*release)
+            else:
+                raw = (DOCS / "firmware/firmware.js").read_text(encoding="utf-8")
+                parts = json.loads(raw.split("window.PIP_FIRMWARE = ", 1)[1].strip().rstrip(";"))["parts"]
+            with self.lock:
+                if self.socket:
+                    try:
+                        self.socket.write(b"update\n")
+                    except OSError:
+                        pass
+                writing = True
+                self.flash["writing"] = True
             time.sleep(0.7)
             with self.lock:
                 if self.socket:
                     self.socket.close()
                     self.socket = None
-            raw = (DOCS / "firmware/firmware.js").read_text(encoding="utf-8")
-            parts = json.loads(raw.split("window.PIP_FIRMWARE = ", 1)[1].strip().rstrip(";"))["parts"]
             with tempfile.TemporaryDirectory(prefix="pip-write-") as directory:
                 args = [sys.executable, "-m", "esptool", "--chip", "esp32s3", "--port", port, "--baud", "460800",
                         "--before", "default-reset", "--after", "hard-reset", "write-flash"]
@@ -361,15 +424,18 @@ class Board:
             result = "ok"
             self.push.emit("firmware")
         except Exception as error:
+            if release and not writing:
+                message = f"Не удалось загрузить прошивку с GitHub: {error}"
             print("flash:", type(error).__name__, file=sys.stderr)
         finally:
             with self.lock:
-                self.online = False
-                self.latest.clear()
-                self.ring.clear()
-                self.session = secrets.token_hex(8)
-                self.sequence = 0
-                self.flash = {"running": False, "result": result}
+                if writing:
+                    self.online = False
+                    self.latest.clear()
+                    self.ring.clear()
+                    self.session = secrets.token_hex(8)
+                    self.sequence = 0
+                self.flash = {"running": False, "result": result, "error": message}
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -407,6 +473,14 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path)
+        if route.path == "/api/release-firmware":
+            fields = parse_qs(route.query)
+            if not fields:
+                return self.reply({"available": True})
+            try:
+                return self.reply({"parts": github_firmware(fields.get("tag", [None])[0], fields.get("asset", [None])[0])})
+            except (BadZipFile, ValueError, KeyError, OSError) as error:
+                return self.reply({"error": str(error)}, HTTPStatus.BAD_GATEWAY)
         if route.path.startswith("/api/"):
             if not self.authorized():
                 return self.reply({"error": "Введите ключ USB-шлюза"}, HTTPStatus.UNAUTHORIZED)
@@ -448,7 +522,8 @@ class Handler(SimpleHTTPRequestHandler):
             elif self.path == "/api/flash":
                 if data.get("confirm") is not True:
                     raise ValueError("Подтвердите обновление")
-                board.start_flash()
+                tag, asset = data.get("tag"), data.get("asset")
+                board.start_flash((tag, asset) if tag is not None or asset is not None else None)
             else:
                 return self.reply({"error": "Не найдено"}, HTTPStatus.NOT_FOUND)
             return self.reply({"ok": True})

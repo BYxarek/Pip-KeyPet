@@ -1,5 +1,6 @@
 import {confirmAction} from './confirmation.jsx';
 import {startDiagnostics} from './debug-runtime.jsx';
+import {boardVersion} from './wire.jsx';
 
 export const FEATS = [
   [0, 'Тряска', 'встряхнёшь — закружится голова'],
@@ -161,6 +162,7 @@ function state(text, on) {
   document.body.classList.toggle('linked', on);
   $('debug-tools').inert = !on;
   $('debug-offline').hidden = on;
+  if (!on) boardVersion.value = '';
   if (joined) refreshDiagnostics();
 }
 function dropBridge() {
@@ -259,6 +261,7 @@ function fill() {
   $('theme').value = cfg.theme; $('privacy').value = cfg.privacy;
   for (const [f] of FEATS) $('f' + f).checked = !!cfg.feat[f];
   $('ver').textContent = cfg.ver || '—';
+  boardVersion.value = cfg.ver || '';
   $('needlink').textContent = 'Изменения сохраняются в самом брелоке сразу.';
 }
 function readFields(ids, max) {
@@ -326,27 +329,30 @@ $('batClear').addEventListener('click', async () => {
 $('devOff').addEventListener('click', () => sendSetting('dev 0'));
 
 /* ---------- flashing (esptool-js) ---------- */
-$('flash').addEventListener('click', async () => {
+let flashInProgress = false;
+$('flash').addEventListener('click', () => flashRelease());
+async function flashRelease(selected) {
   if (!bridge && !serialAvailable) {
     $('flashState').textContent = 'Подключите USB-шлюз.';
     return;
   }
-  if (!await confirmAction('Обновить Пипа?', 'Оставьте брелок подключённым к USB до конца записи.', 'Прошить', 'primary')) return;
+  if (!await confirmAction(selected ? 'Установить ' + selected.label + '?' : 'Обновить Пипа?', 'Оставьте брелок подключённым к USB до конца записи.', 'Прошить', 'primary')) return;
   const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-  if ($('flash').disabled) return;
+  if (flashInProgress) return;
+  flashInProgress = true;
   $('flash').disabled = true;
   try {
     $('flashState').textContent = 'Готовлюсь...';
     if (bridge) {
-      await pwa.api('flash', {confirm:true}, bridge);
-      $('flashState').textContent = 'Шлюз записывает прошивку. Не отключайте кабель.';
+      await pwa.api('flash', selected ? {confirm:true, tag:selected.tag, asset:selected.asset} : {confirm:true}, bridge);
+      $('flashState').textContent = selected ? 'Шлюз загружает релиз и прошивает Пипа…' : 'Шлюз записывает прошивку. Не отключайте кабель.';
       progress.value = '20%';
       const until = Date.now() + 180000;
       while (Date.now() < until) {
         await new Promise(resolve => setTimeout(resolve, 1200));
         const result = await pwa.api('flash', undefined, bridge);
         if (result.running) continue;
-        if (result.result !== 'ok') throw new Error('Шлюз не смог записать прошивку');
+        if (result.result !== 'ok') throw new Error(result.error || 'Шлюз не смог записать прошивку');
         progress.value = '100%';
         $('flashState').textContent = 'Готово. Пип перезагружается.';
         return;
@@ -357,8 +363,11 @@ $('flash').addEventListener('click', async () => {
       const writablePort = await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]});
       await openPort(writablePort);
     }
-    await loadFirmware();
-    if (!fw) throw new Error('Образ прошивки отсутствует');
+    if (selected) $('flashState').textContent = 'Загружаю прошивку с GitHub…';
+    const bundle = selected ? await pwa.api('release-firmware?' + new URLSearchParams({
+      tag: selected.tag, asset: selected.asset,
+    }), undefined, undefined, 45000) : await loadFirmware();
+    if (!bundle?.parts?.length) throw new Error('Образ прошивки отсутствует');
     const {ESPLoader, Transport} = await import(/* @vite-ignore */ new URL('./vendor/esptool-0.7.1.js', location.href).href);
     /* ask Pip to show "Обновление" first: the screen keeps that frame while the chip is in the flasher.
        Firmware that is not Pip's (a factory one, an empty chip) never answers: then just go on after a few seconds. */
@@ -370,10 +379,10 @@ $('flash').addEventListener('click', async () => {
     const loader = new ESPLoader({transport, baudrate: 921600, terminal: {clean() {}, writeLine() {}, write() {}}});
     $('flashState').textContent = 'Связываюсь с брелоком...';
     await loader.main();
-    const total = fw.parts.reduce((n, x) => n + x.data.length * 0.75, 0);
+    const total = bundle.parts.reduce((n, x) => n + x.data.length * 0.75, 0);
     let done = 0, last = 0;
     await loader.writeFlash({
-      fileArray: fw.parts.map(x => ({data: b64(x.data), address: x.address})),
+      fileArray: bundle.parts.map(x => ({data: b64(x.data), address: x.address})),
       flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep', eraseAll: false, compress: true,
       reportProgress: (i, written, size) => {
         if (written < last) done += last;
@@ -394,7 +403,10 @@ $('flash').addEventListener('click', async () => {
     state('Не подключён', false);
   } catch (e) {
     $('flashState').textContent = 'Не получилось: ' + (e.message || e) + '. Загляни в «Не получается?» ниже.';
-  } finally { $('flash').disabled = false; }
-});
-return {refreshDiagnostics};
+  } finally {
+    flashInProgress = false;
+    $('flash').disabled = false;
+  }
+}
+return {refreshDiagnostics, flashRelease};
 }

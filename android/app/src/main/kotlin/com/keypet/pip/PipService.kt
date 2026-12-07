@@ -19,7 +19,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.core.content.ContextCompat
-import android.net.Uri
 import android.os.IBinder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -500,31 +499,21 @@ class PipService : Service() {
         }
     }
 
-    fun updateFirmware(uri: Uri) {
+    internal fun updateFirmware(asset: PipReleases.Asset) {
         val link = session ?: return
         if (!mutable.value.phoneReady || upgrading || mutable.value.savingSettings) return
         upgrading = true
-        mutable.update { it.copy(progress = 0, message = "Проверяем файл прошивки") }
+        mutable.update { it.copy(progress = 0, message = "Загружаем прошивку с GitHub") }
         scope.launch {
+            var begun = false
             try {
                 commands.withLock {
-                    val image = withContext(Dispatchers.IO) {
-                        checkNotNull(contentResolver.openInputStream(uri)).use { input ->
-                            val buffer = java.io.ByteArrayOutputStream()
-                            val chunk = ByteArray(8192)
-                            while (true) {
-                                val count = input.read(chunk)
-                                if (count < 0) break
-                                check(buffer.size() + count <= 4 * 1024 * 1024) { "Файл больше 4 МиБ" }
-                                buffer.write(chunk, 0, count)
-                            }
-                            buffer.toByteArray()
-                        }
-                    }
-                    check(image.size >= 1024 && image[0].toInt() and 255 == 0xe9 &&
-                        image.copyOfRange(80, 87).decodeToString() == "keypet\u0000") { "Выберите образ приложения keypet.bin для ESP32‑S3" }
+                    val image = withContext(Dispatchers.IO) { asset.firmwareBytes() }
+                    check(image.size >= 1024 && image[0].toInt() and 255 == 0xe9 && image[12] == 9.toByte() && image[13] == 0.toByte() &&
+                        image.copyOfRange(80, 87).decodeToString() == "keypet\u0000") { "GitHub вернул неподходящий образ для ESP32‑S3" }
                     connection("Обновляем Пипа")
                     link.sendPhone(packet(32, image.size))
+                    begun = true
                     var offset = 0
                     while (offset < image.size) {
                         val end = minOf(image.size, offset + link.payload - 5)
@@ -539,7 +528,7 @@ class PipService : Service() {
                 }
             } catch (e: Exception) {
                 if (e is CancellationException && e !is TimeoutCancellationException) throw e
-                runCatching { link.sendPhone(packet(35)) }
+                if (begun) runCatching { link.sendPhone(packet(35)) }
                 mutable.update { it.copy(progress = null) }
                 report(e.message ?: "Обновление прервалось")
                 if (session === link) connection("Пип подключён")

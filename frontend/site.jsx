@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useState, useSyncExternalStore} from 'react';
 import {Avatar} from '@astryxdesign/core/Avatar';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -9,12 +9,13 @@ import {Frame, Metrics, Navigation, Section} from './ui.jsx';
 import {Install} from './install.jsx';
 import {mount} from './mount.jsx';
 import {FEATS, startPanel} from './panel-runtime.js';
-import {fields, progress, FirmwareProgress, WireSelector, WireSlider, WireSwitch, WireText} from './wire.jsx';
+import {fields, progress, boardVersion, FirmwareProgress, WireSelector, WireSlider, WireSwitch, WireText} from './wire.jsx';
 import {startPwa} from './pwa.js';
 import {Confirmation} from './confirmation.jsx';
 import {Diagnostics} from './debug.jsx';
 import {VersionButton} from './version-button.jsx';
 import {version} from './package.json';
+import {releaseApi, ReleasePicker} from './releases.jsx';
 
 const pages = [['settings', 'Настройки'], ['flash', 'Прошивка']];
 let panel;
@@ -68,14 +69,6 @@ function Settings() {
       </Section>
       <Section title="Уведомления" description="Подключите iPhone в настройках Bluetooth и подтвердите код верхней кнопкой Пипа.">
         <WireSelector id="privacy" label="Что видно на брелоке" initial={1} options={[[1,'Скрывать текст до открытия'],[0,'Показывать сразу'],[2,'Не показывать']]}/>
-        <Heading level={3}>Push от USB-шлюза</Heading>
-        <Note>Шлюз сообщает о заряде, потере связи и завершении прошивки.</Note>
-        <Actions>
-          <Button id="push-enable" label="Включить"/>
-          <Button id="push-test" label="Отправить тест"/>
-          <Button id="push-disable" label="Выключить" variant="ghost"/>
-        </Actions>
-        <Note id="push-status"/>
       </Section>
       <Section title="Бейдж">
         <WireText id="first" label="Имя" placeholder="Твоё"/>
@@ -107,16 +100,53 @@ function Settings() {
   </VStack>;
 }
 
-function Flash() {
+function Flash({active}) {
+  const installed = useSyncExternalStore(boardVersion.subscribe, () => boardVersion.value);
+  const [releases, setReleases] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [installer, setInstaller] = useState(false);
+  const [error, setError] = useState('');
   const [help, setHelp] = useState(false);
+  const check = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const response = await fetch(releaseApi, {signal: AbortSignal.timeout(12000)});
+      if (!response.ok) throw new Error('GitHub ответил HTTP ' + response.status);
+      const items = await response.json();
+      if (!Array.isArray(items)) throw new Error('GitHub вернул неверный список релизов');
+      setReleases(items);
+    } catch (e) {
+      setError(e.message || 'Не удалось получить релизы GitHub');
+    } finally { setLoading(false); }
+  };
+  useEffect(() => {
+    if (!active) return;
+    if (!releases && !loading) check();
+    let closed = false;
+    fetch('./api/release-firmware', {signal: AbortSignal.timeout(3000)})
+      .then(reply => reply.ok ? reply.json() : null)
+      .then(info => { if (!closed) setInstaller(info?.available === true); })
+      .catch(() => { if (!closed) setInstaller(false); });
+    return () => { closed = true; };
+  }, [active]);
   return <Section title="Обновление прошивки">
+    <Button label="Проверить обновления" isLoading={loading} isDisabled={writing} onClick={check}/>
+    {error && <Note>{error}</Note>}
+    <ReleasePicker releases={releases} type="usb" installed={installed}
+      onInstall={installer ? async asset => {
+        setWriting(true);
+        try { await panel?.flashRelease(asset); } finally { setWriting(false); }
+      } : undefined} disabled={writing} download="Скачать USB ZIP с GitHub" installLabel="Загрузить и прошить"/>
+    {!installer && <Note>Для записи релиза откройте панель через локальный USB-шлюз или скачайте архив с GitHub.</Note>}
     <Note id="fwinfo"/>
     <ol>
       <li>Подключите Пипа кабелем USB-C с передачей данных.</li>
-      <li>Нажмите «Прошить». При прямом подключении выберите порт USB JTAG/serial.</li>
+      <li>При прямом подключении выберите порт USB JTAG/serial, когда браузер откроет окно выбора порта.</li>
       <li>Дождитесь окончания записи и перезагрузки брелока.</li>
     </ol>
-    <Button id="flash" label="Прошить" variant="primary"/>
+    <Button id="flash" label="Прошить встроенный образ" isDisabled={writing}/>
     <FirmwareProgress/>
     <Note id="flashState">Питомец, настройки и Bluetooth-сопряжения сохраняются.</Note>
     <Button label="Помощь с подключением" variant="ghost" aria-expanded={help} aria-controls="flash-help"
@@ -125,6 +155,17 @@ function Flash() {
       <Note>Попробуйте другой кабель или USB-порт. На Linux проверьте доступ пользователя к serial-порту.</Note>
       <Note>Если запись не начинается, зажмите нижнюю кнопку, коротко нажмите верхнюю и отпустите нижнюю. Затем снова нажмите «Прошить».</Note>
     </VStack></section>
+  </Section>;
+}
+
+function Push() {
+  return <Section title="Push от USB-шлюза" description="Шлюз сообщает о заряде, потере связи и завершении прошивки.">
+    <Actions>
+      <Button id="push-enable" label="Включить"/>
+      <Button id="push-test" label="Отправить тест"/>
+      <Button id="push-disable" label="Выключить" variant="ghost"/>
+    </Actions>
+    <Note id="push-status"/>
   </Section>;
 }
 
@@ -155,11 +196,12 @@ function Site() {
     <section id="nobrowser" hidden><Text type="supporting">Для прямого USB-подключения используйте Chrome или Edge на компьютере. На iPhone и iPad используйте USB-шлюз.</Text></section>
     <Navigation label="Панель Пипа" pages={debugEnabled ? [...pages, ['dev', 'Диагностика']] : pages} value={page} onChange={setPage}/>
     <section id="pip-page-settings" role="tabpanel" aria-label="Настройки" hidden={page !== 'settings'}><Settings/></section>
-    <section id="pip-page-flash" role="tabpanel" aria-label="Прошивка" hidden={page !== 'flash'}><Flash/></section>
+    <section id="pip-page-flash" role="tabpanel" aria-label="Прошивка" hidden={page !== 'flash'}><Flash active={page === 'flash'}/></section>
     <section id="pip-page-dev" tabIndex={-1} role="tabpanel" aria-label="Диагностика" hidden={page !== 'dev'}>
       <VStack gap={4}>
         <Button label="Закрыть диагностику" onClick={closeDebug}/>
         <section id="debug-offline"><Text type="supporting">Подключите Пипа, чтобы открыть диагностику.</Text></section>
+        <Push/>
         <section id="debug-tools" inert><VStack gap={4}><Developer/><Diagnostics/></VStack></section>
       </VStack>
     </section>

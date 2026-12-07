@@ -26,6 +26,10 @@ python tools/pip_panel.py --host 0.0.0.0 --http-port 8443 --cert fullchain.pem -
 
 Открывайте адрес, указанный в сертификате. Можно использовать обратный прокси с HTTPS перед локальным шлюзом, направляя на него и страницы, и `/api/`. Если на ПК нужен только прямой USB в Chromium, запустите локальный сервер с `--no-usb`, чтобы он не занимал порт. Статический хостинг может отдавать PWA для прямого подключения ПК. Для управления через шлюз и push открывайте адрес самого шлюза или прокси к нему.
 
+## Обновление прошивки
+
+В разделе «Прошивка» панель показывает релизы и пререлизы GitHub с примечаниями и доступными USB-архивами C и Rust. На статическом сайте можно скачать выбранный архив. Панель, открытая через локальный `tools/pip_panel.py`, может загрузить выбранный архив и записать его на брелок.
+
 ## Push
 
 Шлюз отправляет уведомления о низком заряде (15%), полной зарядке, потере USB-связи и завершении прошивки через шлюз. Он должен оставаться запущенным. Тестовая кнопка ставит уведомление в очередь для всех подписанных устройств этого шлюза.
@@ -36,8 +40,8 @@ python tools/pip_panel.py --host 0.0.0.0 --http-port 8443 --cert fullchain.pem -
 python -c "from pathlib import Path; import base64; from cryptography.hazmat.primitives import serialization as s; from cryptography.hazmat.primitives.asymmetric import ec; key=ec.generate_private_key(ec.SECP256R1()); p=Path('pip-vapid.pem'); f=p.open('xb'); f.write(key.private_bytes(s.Encoding.PEM,s.PrivateFormat.PKCS8,s.NoEncryption())); f.close(); print(base64.urlsafe_b64encode(key.public_key().public_bytes(s.Encoding.X962,s.PublicFormat.UncompressedPoint)).decode().rstrip('='))"
 ```
 
-Передайте шлюзу `PIP_VAPID_PUBLIC` (открытый ключ), `PIP_VAPID_PRIVATE` (путь к PEM) и `PIP_VAPID_SUBJECT` (контакт `mailto:` с вашим адресом). Храните закрытый PEM вне опубликованного каталога. В установленной PWA подключите шлюз и нажмите «Включить» в карточке push. Если меняете ключ, заново включите подписку.
+Передайте шлюзу `PIP_VAPID_PUBLIC` (открытый ключ), `PIP_VAPID_PRIVATE` (путь к PEM) и `PIP_VAPID_SUBJECT` (контакт `mailto:` с вашим адресом). Храните закрытый PEM вне опубликованного каталога. В установленной PWA подключите шлюз и нажмите «Включить» в карточке push в диагностике. Если меняете ключ, заново включите подписку.
 
-**Android.** Зарегистрируйте Android-приложение `com.keypet.pip` в Firebase. Укажите шлюзу `PIP_FIREBASE_CLIENT` с путём к клиентскому `google-services.json` и настройте учётные данные Firebase Admin через `GOOGLE_APPLICATION_CREDENTIALS` либо штатные Application Default Credentials. В Pip откройте «Сервис» → «Push-уведомления», введите HTTPS-адрес и ключ шлюза. Нативный FCM требует устройство с Google Play Services. Закрытые учётные данные Admin остаются на шлюзе. [Настройка Firebase](https://firebase.google.com/docs/cloud-messaging/android/client)
+**Android.** Зарегистрируйте Android-приложение `com.keypet.pip` в Firebase. Укажите шлюзу `PIP_FIREBASE_CLIENT` с путём к клиентскому `google-services.json` и настройте учётные данные Firebase Admin через `GOOGLE_APPLICATION_CREDENTIALS` либо штатные Application Default Credentials. В Pip семь раз нажмите на версию приложения, затем откройте карточку «Push от USB-шлюза», введите HTTPS-адрес и ключ шлюза. Нативный FCM требует устройство с Google Play Services. Закрытые учётные данные Admin остаются на шлюзе. [Настройка Firebase](https://firebase.google.com/docs/cloud-messaging/android/client)
 
 Подписки хранятся в `~/.pip-panel/push.sqlite3`. Другой путь можно задать через `PIP_PANEL_DB`. FTP может передать статические файлы панели, а доставку push и управление USB выполняет запущенный шлюз.

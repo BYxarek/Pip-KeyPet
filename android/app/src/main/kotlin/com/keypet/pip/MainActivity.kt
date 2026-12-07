@@ -26,12 +26,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
     private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).versionName }
+    private var releases by mutableStateOf<JSONArray?>(null)
+    private var releaseBusy by mutableStateOf(false)
+    private var releaseError by mutableStateOf<String?>(null)
     private var requestedAction: String? = null
     private var showCamera by mutableStateOf(false)
     private var lens by mutableIntStateOf(CameraSelector.LENS_FACING_BACK)
@@ -69,9 +74,6 @@ class MainActivity : ComponentActivity() {
         pendingPush = null
         if (allowed && credentials != null) enablePush(credentials)
         else pushFeedback = "Разрешите уведомления в настройках Android"
-    }
-    private val firmware = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) PipService.active?.updateFirmware(uri)
     }
     private val csv = registerForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) exportCsv(uri)
@@ -113,6 +115,9 @@ class MainActivity : ComponentActivity() {
                 put("savingSettings", state.savingSettings)
                 put("appTheme", appTheme)
                 put("appVersion", appVersion)
+                put("releases", releases)
+                put("releaseBusy", releaseBusy)
+                put("releaseError", releaseError)
                 put("recorder", recorder)
                 put("telemetry", state.telemetry)
                 put("tune", state.tune)
@@ -209,8 +214,16 @@ class MainActivity : ComponentActivity() {
             "closeCamera" -> closeCamera()
             "flipCamera" -> cameraControls?.flip?.invoke()
             "capture" -> cameraControls?.capture?.invoke()
-            "firmware" -> if (state.phoneReady && (state.progress == null || state.progress == 100))
-                firmware.launch(arrayOf("*/*"))
+            "checkUpdates" -> checkUpdates()
+            "downloadUpdate", "installFirmware" -> {
+                val asset = PipReleases.find(releases, payload.optString("tag"), payload.optString("asset")) ?: return
+                if (action == "downloadUpdate" && asset.isApk) {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(asset.url))) }
+                        .onFailure { releaseError = "На телефоне нет браузера для загрузки APK" }
+                } else if (action == "installFirmware" && !asset.isApk && state.phoneReady) {
+                    service?.updateFirmware(asset)
+                }
+            }
             "exportCsv" -> if (state.batteryCsv != null) csv.launch("pip-battery.csv")
             "loadBattery" -> if (state.linked) service?.loadBattery()
             "clearBattery" -> if (state.linked) service?.send("bat clear")
@@ -228,6 +241,23 @@ class MainActivity : ComponentActivity() {
             }
             "testPush" -> pushAction("Тест отправлен в очередь шлюза") { PipPush.test(this) }
             "disablePush" -> pushAction("Push-уведомления выключены") { PipPush.disable(this) }
+        }
+    }
+
+    private fun checkUpdates() {
+        if (releaseBusy) return
+        releaseBusy = true
+        releaseError = null
+        lifecycleScope.launch {
+            try {
+                releases = withContext(Dispatchers.IO) { PipReleases.load() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                releaseError = e.message ?: "Не удалось получить релизы GitHub"
+            } finally {
+                releaseBusy = false
+            }
         }
     }
 
