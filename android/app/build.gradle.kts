@@ -26,7 +26,7 @@ val buildAstryx by tasks.registering(BuildAstryx::class) {
   workingDir(astryxFrontend)
   commandLine(npm, "run", "build:android")
   inputs.files(fileTree(astryxFrontend) {
-    include("*.jsx", "*.js", "*.mjs", "*.css", "mobile.html", "package.json", "package-lock.json")
+    include("*.jsx", "*.js", "*.mjs", "*.css", "mobile.html", "package.json", "package-lock.json", "mood-faces/*.webp")
   }, rootProject.file("../docs/icons/pip-192.png"))
   outputDirectory.set(astryxOutput)
 }

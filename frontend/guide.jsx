@@ -2,6 +2,7 @@ import {Collapsible, CollapsibleGroup} from '@astryxdesign/core/Collapsible';
 import {VStack} from '@astryxdesign/core/Layout';
 import {Text} from '@astryxdesign/core/Text';
 import {Section} from './ui.jsx';
+import {MoodAtlas} from './mood-atlas.jsx';
 
 export const guideTitle = 'Как пользоваться';
 
@@ -41,16 +42,19 @@ const topics = [
 ];
 
 export function Guide() {
-  return <Section title="Как пользоваться Пипом">
-    <CollapsibleGroup type="multiple" defaultValue={['buttons']} hasDividers>
-      {topics.map(([id, title, tips]) => <Collapsible key={id} value={id} trigger={title}>
-        <VStack gap={3} paddingBlock={2}>
-          {tips.map(([label, explanation]) => <VStack key={label} gap={0.5}>
-            <Text as="p" weight="semibold">{label}</Text>
-            <Text as="p">{explanation}</Text>
-          </VStack>)}
-        </VStack>
-      </Collapsible>)}
-    </CollapsibleGroup>
-  </Section>;
+  return <VStack gap={4}>
+    <Section title="Как пользоваться Пипом">
+      <CollapsibleGroup type="multiple" defaultValue={['buttons']} hasDividers>
+        {topics.map(([id, title, tips]) => <Collapsible key={id} value={id} trigger={title}>
+          <VStack gap={3} paddingBlock={2}>
+            {tips.map(([label, explanation]) => <VStack key={label} gap={0.5}>
+              <Text as="p" weight="semibold">{label}</Text>
+              <Text as="p">{explanation}</Text>
+            </VStack>)}
+          </VStack>
+        </Collapsible>)}
+      </CollapsibleGroup>
+    </Section>
+    <MoodAtlas/>
+  </VStack>;
 }
