@@ -1,4 +1,5 @@
 import {confirmAction} from './confirmation.jsx';
+import {startDiagnostics} from './debug-runtime.jsx';
 
 export const FEATS = [
   [0, 'Тряска', 'встряхнёшь — закружится голова'],
@@ -12,6 +13,13 @@ export const FEATS = [
 export function startPanel(fields, progress) {
 const pwa = window.PipPwa;
 const $ = id => fields.get(id) ?? document.getElementById(id);
+const debugPage = $('pip-page-dev');
+let diagnostics;
+function refreshDiagnostics() {
+  if (debugPage.hidden || !document.body.classList.contains('linked')) return;
+  diagnostics ??= startDiagnostics(debugPage, fields, sendSetting);
+  diagnostics.refresh();
+}
 
 const serialAvailable = 'serial' in navigator;
 $('usb').hidden = serialAvailable === false;
@@ -59,6 +67,7 @@ function jsonLine(l) {
   try { return JSON.parse(l.slice(3)); } catch { return null; }
 }
 function onLine(l) {
+  if (!debugPage.hidden) diagnostics?.onLine(l);
   if (l.startsWith('@S ')) {
     const s = jsonLine(l);
     if (!s || typeof s.m !== "string") return;
@@ -146,7 +155,14 @@ async function closePort() {
   await p.close();
   return p;
 }
-function state(text, on) { $('state').textContent = text; document.body.classList.toggle('linked', on); }
+function state(text, on) {
+  const joined = on && !document.body.classList.contains('linked');
+  $('state').textContent = text;
+  document.body.classList.toggle('linked', on);
+  $('debug-tools').inert = !on;
+  $('debug-offline').hidden = on;
+  if (joined) refreshDiagnostics();
+}
 function dropBridge() {
   stopBridge?.();
   stopBridge = null;
@@ -299,7 +315,6 @@ $('theme').onchange = e => sendSetting('theme ' + e.target.value);
 $('privacy').onchange = e => sendSetting('privacy ' + e.target.value);
 for (const [id] of FEATS) $('f' + id).onchange = e => sendSetting('feat ' + id + ' ' + (e.target.checked ? 1 : 0));
 
-$('openDebug').addEventListener('click', async () => { await closePort(); location.assign('./debug.html'); });
 $('devOn').addEventListener('click', () => sendSetting('dev 1'));
 let batRows = null;
 $('batGet').addEventListener('click', () => { batRows = []; sendSetting('bat'); });
@@ -381,4 +396,5 @@ $('flash').addEventListener('click', async () => {
     $('flashState').textContent = 'Не получилось: ' + (e.message || e) + '. Загляни в «Не получается?» ниже.';
   } finally { $('flash').disabled = false; }
 });
+return {refreshDiagnostics};
 }

@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {Avatar} from '@astryxdesign/core/Avatar';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -12,8 +12,12 @@ import {FEATS, startPanel} from './panel-runtime.js';
 import {fields, progress, FirmwareProgress, WireSelector, WireSlider, WireSwitch, WireText} from './wire.jsx';
 import {startPwa} from './pwa.js';
 import {Confirmation} from './confirmation.jsx';
+import {Diagnostics} from './debug.jsx';
+import {VersionButton} from './version-button.jsx';
+import {version} from './package.json';
 
-const pages = [['settings', 'Настройки'], ['flash', 'Прошивка'], ['dev', 'Диагностика']];
+const pages = [['settings', 'Настройки'], ['flash', 'Прошивка']];
+let panel;
 const timeout = [[15,'15 секунд'], [30,'30 секунд'], [60,'1 минута'], [120,'2 минуты'], [300,'5 минут'], [0,'Никогда']];
 
 function Actions({children}) {
@@ -126,9 +130,6 @@ function Flash() {
 
 function Developer() {
   return <Grid columns={{minWidth: 280, max: 3}} gap={4}>
-    <Section title="Настроение" description="История и причины смены настроения, тесты реакций и регулировки.">
-      <Button id="openDebug" label="Открыть отладку" variant="primary"/>
-    </Section>
     <Section title="Режим разработчика" description="Каркас глаз и области перерисовки на экране Пипа.">
       <Actions><Button id="devOn" label="Включить"/><Button id="devOff" label="Выключить"/></Actions>
     </Section>
@@ -141,16 +142,31 @@ function Developer() {
 
 function Site() {
   const [page, setPage] = useState('settings');
+  const [debugEnabled, enableDebug] = useState(false);
+  useEffect(() => {
+    if (page !== 'dev') return;
+    panel?.refreshDiagnostics();
+    document.getElementById('pip-page-dev').focus();
+  }, [page]);
+  const openDebug = () => { enableDebug(true); setPage('dev'); };
+  const closeDebug = () => { enableDebug(false); setPage('settings'); };
   return <><Install/><section data-panel hidden><Frame>
     <Device/>
     <section id="nobrowser" hidden><Text type="supporting">Для прямого USB-подключения используйте Chrome или Edge на компьютере. На iPhone и iPad используйте USB-шлюз.</Text></section>
-    <Navigation label="Панель Пипа" pages={pages} value={page} onChange={setPage}/>
+    <Navigation label="Панель Пипа" pages={debugEnabled ? [...pages, ['dev', 'Диагностика']] : pages} value={page} onChange={setPage}/>
     <section id="pip-page-settings" role="tabpanel" aria-label="Настройки" hidden={page !== 'settings'}><Settings/></section>
     <section id="pip-page-flash" role="tabpanel" aria-label="Прошивка" hidden={page !== 'flash'}><Flash/></section>
-    <section id="pip-page-dev" role="tabpanel" aria-label="Диагностика" hidden={page !== 'dev'}><Developer/></section>
+    <section id="pip-page-dev" tabIndex={-1} role="tabpanel" aria-label="Диагностика" hidden={page !== 'dev'}>
+      <VStack gap={4}>
+        <Button label="Закрыть диагностику" onClick={closeDebug}/>
+        <section id="debug-offline"><Text type="supporting">Подключите Пипа, чтобы открыть диагностику.</Text></section>
+        <section id="debug-tools" inert><VStack gap={4}><Developer/><Diagnostics/></VStack></section>
+      </VStack>
+    </section>
+    <VersionButton label={'Версия сайта ' + version} onUnlock={openDebug}/>
   </Frame></section><Confirmation/></>;
 }
 
 mount(<Site/>);
 startPwa();
-if (window.PipPwa.active) startPanel(fields, progress);
+if (window.PipPwa.active) panel = startPanel(fields, progress);

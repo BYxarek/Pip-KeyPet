@@ -1,8 +1,8 @@
 import {ControlButtons, TuningGroup, renderControls} from './controls.jsx';
+import {EmotionPicker} from './emotion-picker.jsx';
 export const APPS = ['clock', 'care', 'qr', 'noise', 'badge', 'timer', 'stopwatch', 'torch', 'games', 'style', 'notify', 'music', 'camera', 'xo', 'eight', 'coin', 'dice', 'maze', 'remote', 'ball'];
-export function startDiagnostics(fields) {
-const pwa = window.PipPwa;
-const $ = id => fields.get(id) ?? document.getElementById(id);
+export function startDiagnostics(root, fields, send) {
+const $ = id => fields.get(id) ?? root.querySelector('#' + id);
 const NEED = ['еда', 'энергия', 'веселье', 'внимание', 'прогулки'];
 const theme = getComputedStyle($('chart'));
 const token = name => theme.getPropertyValue(name).trim();
@@ -44,76 +44,8 @@ const KNOB = {
 const knobs = Object.create(null);
 
 let names = [], tune = null, st = null, hist = [], histBuf = [], picked = new Set(), dragging = false;
-// two ways to the board: the USB bridge (server-sent events), or straight over Bluetooth (Chrome's Web Bluetooth)
-const SVC = '50495044-4247-4b45-5950-455400000001', RX = '50495044-4247-4b45-5950-455400000002', TX = '50495044-4247-4b45-5950-455400000003';
-let bt = null, txQueue = Promise.resolve(), usb = null;
-const send = c => {
-  const p = usb, g = bt;
-  const data = new TextEncoder().encode(c + '\n');
-  txQueue = txQueue.then(async () => {
-    if (p && p === usb && p.writable) {
-      const w = p.writable.getWriter();
-      try { await w.write(data); } finally { w.releaseLock(); }
-    } else if (g && g === bt) {
-      for (let i = 0; i < data.length; i += 20) await g.writeValueWithResponse(data.subarray(i, i + 20));
-    } else if (pwa.token() && !p && !g) {
-      await pwa.api('command', {command:c});
-    }
-  }).catch(e => { $('via').textContent = e.message; });
-  return txQueue;
-};
-/* the cable straight from the browser (Web Serial): no bridge needed, the page can be a plain file */
-$('usb').addEventListener('click', async () => {
-  try {
-    if (usb) return;
-    const p = await navigator.serial.requestPort({filters: [{usbVendorId: 0x303a}]});
-    await p.open({baudRate: 115200});
-    usb = p;
-    try { await usb.setSignals({dataTerminalReady: false, requestToSend: false}); } catch (e) {}
-    $('via').textContent = 'USB';
-    (async () => {
-      const dec = new TextDecoder(), r = p.readable.getReader();
-      let acc = '';
-      try {
-        for (;;) {
-          const {value, done} = await r.read();
-          if (done) break;
-          acc += dec.decode(value, {stream: true});
-          let i;
-          while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i).replace(/\r$/, '')); acc = acc.slice(i + 1); }
-        }
-      } catch {} finally {
-        r.releaseLock();
-        if (usb === p) usb = null;
-        await p.close().catch(() => {});
-        $('via').textContent = 'USB отключён';
-      }
-    })();
-    setTimeout(() => { send('names'); send('tune'); }, 800);
-  } catch (e) { if (e.name !== 'NotFoundError') $('via').textContent = 'USB: ' + e.message; }
-});
-$('bt').addEventListener('click', async () => {
-  try {
-    const dev = await navigator.bluetooth.requestDevice({filters: [{name: 'Pip'}], optionalServices: [SVC]});
-    const srv = await dev.gatt.connect(), svc = await srv.getPrimaryService(SVC);
-    const tx = await svc.getCharacteristic(TX);
-    bt = await svc.getCharacteristic(RX);
-    let acc = '';
-    const dec = new TextDecoder();
-    tx.addEventListener('characteristicvaluechanged', e => {
-      acc += dec.decode(e.target.value, {stream: true});
-      let i;
-      while ((i = acc.indexOf('\n')) >= 0) { onLine(acc.slice(0, i)); acc = acc.slice(i + 1); }
-    });
-    await tx.startNotifications();
-    dev.addEventListener('gattserverdisconnected', () => { bt = null; $('via').textContent = 'Bluetooth потерян'; });
-    $('via').textContent = 'Bluetooth';
-    send('names'); send('tune');
-  } catch (e) { $('via').textContent = 'Bluetooth: ' + e.message; }
-});
-
 $('app').onchange = e => { if (e.target.value) send('open ' + e.target.value); e.target.value = ''; };
-document.querySelectorAll('[data-c]').forEach(b => b.addEventListener('click', () => send(b.dataset.c)));
+root.querySelectorAll('[data-c]').forEach(b => b.addEventListener('click', () => send(b.dataset.c)));
 $('auto').addEventListener('click', () => send('auto'));
 $('loadh').addEventListener('click', () => { histBuf = []; send('hist'); });
 const duration = () => Math.min(60, Math.max(1, parseInt($('dsec').value, 10) || 3));
@@ -165,10 +97,10 @@ const mins = s => s < 0 ? '—' : s < 120 ? Math.round(s) + ' с' : s < 7200 ? M
 
 function render() {
   if (!st) return;
-  $('mood').textContent = st.m; $('react').textContent = st.r || '—';
+  $('diag-mood').textContent = st.m; $('react').textContent = st.r || '—';
   $('mode').textContent = st.demo ? `показ ${st.demo} с` : st.auto ? 'авто' : 'закреплено';
   $('scr').textContent = st.scr; $('hour').textContent = st.h;
-  $('bat').textContent = st.bat < 0 ? '—' : st.bat + '%' + (st.ch ? ' ⚡' : '');
+  $('diag-bat').textContent = st.bat < 0 ? '—' : st.bat + '%' + (st.ch ? ' ⚡' : '');
   $('db').textContent = st.db < 0 ? '—' : st.db + ' дБ'; $('steps').textContent = st.st;
   $('fms').textContent = st.fms + ' мс' + (st.fw && st.fw[0] > 0 ? ` · худший за 5 с ${st.fw[0]} мс (${st.fw[1]}${st.fw[2] ? ', ' + st.fw[2] : ''})` : '');
   buildMoods();
@@ -263,18 +195,19 @@ $('chart').onpointerdown = historyPoint;
 $('chart').onpointerleave = () => $('tip').style.display = 'none';
 $('chart').onpointercancel = () => $('tip').style.display = 'none';
 
-let alive = 0;
-$('back-panel').addEventListener('click', () => location.assign('./index.html'));
-$('usb').hidden = !('serial' in navigator);
-$('bt').hidden = !('bluetooth' in navigator);
 function onLine(l) {
     if (l.startsWith('@S ')) {
       let next;
       try { next = JSON.parse(l.slice(3)); } catch { return; }
       if (!Array.isArray(next?.n) || !Array.isArray(next.why)) return;
-      st = next; alive = Date.now(); render();
+      st = next; render();
     }
-    else if (l.startsWith('@N ')) { names = l.slice(3).split(',').map(name => /^[a-z0-9 _-]{1,32}$/i.test(name) ? name : '—'); buildMoods(); if (tune) buildTune(); }
+    else if (l.startsWith('@N ')) {
+      names = l.slice(3).split(',').map(name => /^[a-z0-9 _-]{1,32}$/i.test(name) ? name : '—');
+      renderControls($('emotion-picker'), <EmotionPicker moods={names.map((label, index) => [index, label])} send={send}/>);
+      buildMoods();
+      if (tune) buildTune();
+    }
     else if (l.startsWith('@K ')) {
       const [n, v, min, max] = l.slice(3).split(' ');
       if (/^[a-z0-9_]{1,32}$/.test(n) && [v, min, max].every(value => value && Number.isFinite(+value)))
@@ -293,13 +226,15 @@ function onLine(l) {
       histBuf.push({t: a[0], mood: a[1], n: a.slice(2, 7).map(v => v / 255), day: a[7] / 100, v: a[8] / 100, sl: a[9], why: a[10]});
     }
 }
-function connect() {
-  const key = pwa.token();
-  if (!key) return;
-  pwa.poll(key, line => { if (!bt && !usb) onLine(line); }, connected => {
-    if (!bt && !usb) $('via').textContent = connected ? 'USB-шлюз' : 'Шлюз ждёт Пипа';
-  });
+function refresh() {
+  names = [];
+  picked.clear();
+  buildMoods();
+  renderControls($('emotion-picker'), <EmotionPicker send={send}/>);
+  send('names');
+  send('tune');
 }
-setInterval(() => $('conn').classList.toggle('on', Date.now() - alive < 2500), 500);
-connect();
+$('debug-refresh').addEventListener('click', refresh);
+renderControls($('emotion-picker'), <EmotionPicker send={send}/>);
+return {onLine, refresh};
 }

@@ -4,12 +4,9 @@ import {Card} from '@astryxdesign/core/Card';
 import {Grid} from '@astryxdesign/core/Grid';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
-import {Frame, Metrics, Section} from './ui.jsx';
-import {Install} from './install.jsx';
-import {mount} from './mount.jsx';
-import {startPwa} from './pwa.js';
-import {fields, WireText, WireSelector} from './wire.jsx';
-import {APPS, startDiagnostics} from './debug-runtime.jsx';
+import {Metrics, Section} from './ui.jsx';
+import {WireText, WireSelector} from './wire.jsx';
+import {APPS} from './debug-runtime.jsx';
 import './telemetry.css';
 
 const legend = ['Еда', 'Энергия', 'Веселье', 'Внимание', 'Прогулка', 'Валентность'];
@@ -51,25 +48,22 @@ function History() {
   </Section>;
 }
 
-function Diagnostics() {
-  return <><Install/><section data-panel hidden><Frame>
-    <HStack gap={2} wrap="wrap" vAlign="center"><Button id="back-panel" label="Назад к панели"/>
-      <Text id="via" type="supporting" aria-live="polite">Пип не подключён</Text>
-      <Text id="conn" className="connection-dot" aria-hidden="true">●</Text>
-    </HStack>
+export function Diagnostics() {
+  return <VStack gap={4}>
     <Card variant="muted"><VStack gap={3}>
       <HStack gap={3} vAlign="center" wrap="wrap">
         <Avatar src="./icons/pip-192.png" name="Пип" size={60}/>
         <Heading level={1} type="display-2">Диагностика Пипа</Heading>
       </HStack>
-      <Metrics items={[[ 'Настроение','—','mood'],['Реакция','—','react'],['Режим','—','mode'],
-        ['Экран','—','scr'],['Час','—','hour'],['Батарея','—','bat'],['Микрофон','—','db'],['Шаги','—','steps'],['Кадр','—','fms']]}/>
-      <HStack gap={2} wrap="wrap"><Button id="usb" label="USB" variant="primary"/><Button id="bt" label="Bluetooth"/></HStack>
+      <Metrics items={[[ 'Настроение','—','diag-mood'],['Реакция','—','react'],['Режим','—','mode'],
+        ['Экран','—','scr'],['Час','—','hour'],['Батарея','—','diag-bat'],['Микрофон','—','db'],['Шаги','—','steps'],['Кадр','—','fms']]}/>
+      <Button id="debug-refresh" label="Обновить данные диагностики"/>
     </VStack></Card>
     <Grid columns={{minWidth: 340, max: 2}} gap={4}>
       <VStack gap={4}><Why/><History/></VStack>
       <VStack gap={4}>
         <Section title="Эмоции">
+          <VStack id="emotion-picker" gap={2}/>
           <WireSelector id="mood-action" label="Действие при выборе эмоции" initial="pin"
             options={[[ 'pin','Закрепить'],['react','Реакция на 3 секунды'],['select','Добавить в показ']]}/>
           <Button id="auto" label="Автоматический режим"/>
@@ -89,9 +83,5 @@ function Diagnostics() {
       </VStack>
     </Grid>
     <Text id="tip" className="chart-tip" type="supporting"/>
-  </Frame></section></>;
+  </VStack>;
 }
-
-mount(<Diagnostics/>);
-startPwa();
-if (window.PipPwa.active) startDiagnostics(fields);
