@@ -18,9 +18,9 @@ export function Section({title, description, variant, children}) {
   </VStack></Card>;
 }
 
-export function Navigation({label, pages, value, onChange}) {
+export function Navigation({label, pages, value, onChange, panelPrefix = 'pip-page-'}) {
   return <TabList role="tablist" aria-label={label} size="sm" value={value} onChange={onChange}>
-    {pages.map(([id, name]) => <Tab key={id} value={id} label={name} panelId={'pip-page-' + id}/>)}
+    {pages.map(([id, name]) => <Tab key={id} value={id} label={name} panelId={panelPrefix + id}/>)}
   </TabList>;
 }
 

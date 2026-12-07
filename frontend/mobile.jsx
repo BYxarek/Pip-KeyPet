@@ -15,8 +15,9 @@ import {Frame, Metrics, Navigation, Section} from './ui.jsx';
 import {NativeDiagnostics} from './mobile-diagnostics.jsx';
 import {mount} from './mount.jsx';
 import pipIcon from '../docs/icons/pip-192.png';
+import {Guide, guideTitle} from './guide.jsx';
 
-const pages = [['device','Брелок'],['profile','Профиль'],['phone','Телефон'],['service','Сервис']];
+const pages = [['device','Брелок'],['profile','Профиль'],['phone','Телефон'],['service','Сервис'],['guide', guideTitle]];
 const sleep = [[15,'15 секунд'],[30,'30 секунд'],[60,'1 минута'],[120,'2 минуты'],[300,'5 минут'],[0,'Никогда']];
 const features = [[0,'Реакция на тряску'],[1,'Реакция на дыхание'],[2,'Сон экраном вниз'],
   [3,'Звук'],[4,'Зарядка кормит Пипа'],[6,'Реакция на громкие звуки']];
@@ -199,6 +200,7 @@ function Mobile() {
       <section id="pip-page-profile" role="tabpanel" aria-label="Профиль" hidden={page !== 'profile'}><Profile config={config}/></section>
       <section id="pip-page-phone" role="tabpanel" aria-label="Телефон" hidden={page !== 'phone'}><Phone state={state}/></section>
       <section id="pip-page-service" role="tabpanel" aria-label="Сервис" hidden={page !== 'service'}><Service state={state}/></section>
+      <section id="pip-page-guide" role="tabpanel" aria-label={guideTitle} hidden={page !== 'guide'}><Guide/></section>
     </>}
   </Frame>;
 }

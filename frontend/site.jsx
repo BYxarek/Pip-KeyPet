@@ -12,11 +12,12 @@ import {FEATS, startPanel} from './panel-runtime.js';
 import {fields, progress, FirmwareProgress, WireSelector, WireSlider, WireSwitch, WireText} from './wire.jsx';
 import {startPwa} from './pwa.js';
 import {Confirmation} from './confirmation.jsx';
+import {Guide, guideTitle} from './guide.jsx';
 import {Diagnostics} from './debug.jsx';
 import {VersionButton} from './version-button.jsx';
 import {version} from './package.json';
 
-const pages = [['settings', 'Настройки'], ['flash', 'Прошивка']];
+const pages = [['settings', 'Настройки'], ['flash', 'Прошивка'], ['guide', guideTitle]];
 let panel;
 const timeout = [[15,'15 секунд'], [30,'30 секунд'], [60,'1 минута'], [120,'2 минуты'], [300,'5 минут'], [0,'Никогда']];
 
@@ -156,6 +157,7 @@ function Site() {
     <Navigation label="Панель Пипа" pages={debugEnabled ? [...pages, ['dev', 'Диагностика']] : pages} value={page} onChange={setPage}/>
     <section id="pip-page-settings" role="tabpanel" aria-label="Настройки" hidden={page !== 'settings'}><Settings/></section>
     <section id="pip-page-flash" role="tabpanel" aria-label="Прошивка" hidden={page !== 'flash'}><Flash/></section>
+    <section id="pip-page-guide" role="tabpanel" aria-label={guideTitle} hidden={page !== 'guide'}><Guide/></section>
     <section id="pip-page-dev" tabIndex={-1} role="tabpanel" aria-label="Диагностика" hidden={page !== 'dev'}>
       <VStack gap={4}>
         <Button label="Закрыть диагностику" onClick={closeDebug}/>
