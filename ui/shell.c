@@ -541,6 +541,11 @@ static void restyle_menu(void)
 /* load a screen: the terminal scans it in top-down, the other themes slide or fade */
 static void go(lv_obj_t *scr, lv_screen_load_anim_t anim, uint32_t ms, bool delete_old)
 {
+    if (pip_eco_on()) {
+        th_cancel_wipe();
+        lv_screen_load_anim(scr, LV_SCREEN_LOAD_ANIM_NONE, 0, 0, delete_old);
+        return;
+    }
     if (!TH_TERMINAL) { lv_screen_load_anim(scr, anim, ms, 0, delete_old); return; }
     lv_obj_t *old = lv_screen_active();
     th_wipe(scr, lv_color_to_u32(lv_obj_get_style_bg_color(scr, 0)) & 0xFFFFFF);
@@ -585,7 +590,7 @@ static void open_app(int i)
         if (old) lv_obj_delete_async(old);
         return;
     }
-    lv_screen_load_anim(sh.app_scr, LV_SCREEN_LOAD_ANIM_FADE_IN, 200, 0, old != NULL); /* the replaced app goes after */
+    go(sh.app_scr, LV_SCREEN_LOAD_ANIM_FADE_IN, 200, old != NULL); /* the replaced app goes after */
 }
 
 static void back_to_menu(void)

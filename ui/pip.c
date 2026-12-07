@@ -226,10 +226,22 @@ static int mood_voice(int mood)
 
 #define FEAT(f) (!(s.feat_off >> (f) & 1))
 #define HEARS(f) (FEAT(f) && !s.eco) /* listening for breath or bangs keeps the mic on: off when saving energy */
-void pip_eco(bool on) { s.eco = on; }
+/* The panel scans at 60 Hz. In eco draw at most one frame per two scans. */
+#define ECO_FRAME_MS 34
+void pip_eco(bool on)
+{
+    s.eco = on;
+    lv_display_t *display = lv_display_get_default();
+    if (display) lv_timer_set_period(lv_display_get_refr_timer(display),
+                                    on ? ECO_FRAME_MS : LV_DEF_REFR_PERIOD);
+}
 bool pip_eco_on(void) { return s.eco; }
 bool pip_mic_wanted(void) { return HEARS(PIP_F_BLOW) || HEARS(PIP_F_NOISE); }
-void pip_feature(int f, bool on) { s.feat_off = on ? s.feat_off & ~(1u << f) : s.feat_off | 1u << f; }
+void pip_feature(int f, bool on)
+{
+    s.feat_off = on ? s.feat_off & ~(1u << f) : s.feat_off | 1u << f;
+    if (f == PIP_F_VOICE) voice_set_enabled(on);
+}
 bool pip_feature_on(int f) { return FEAT(f); }
 void *pip_pet(void) { return &s.pet; }
 
@@ -990,6 +1002,7 @@ static void tick_cb(lv_timer_t *t)
         s.last_swap = lv_tick_get(); /* and the time away is no slow frame */
         return;
     }
+    if (s.eco && lv_tick_elaps(s.last_swap) < ECO_FRAME_MS) return;
     if (face_start) { /* the firmware draws the next frame in the background while LVGL shows this one */
         if (face_busy) return;
         if (s.pending) { /* it is ready: swap the canvases and redraw where the eyes were and are */
@@ -1015,6 +1028,7 @@ static void tick_cb(lv_timer_t *t)
     dev_paint((uint16_t *)s.buf->data, s.face.drawn);
     redraw(was, s.face.drawn);
     frame_took((float)lv_tick_elaps(s.last_tick));
+    s.last_swap = lv_tick_get();
 }
 
 /* tap = poke, press and stroke = pet, press and hold = Pip looks at the finger */

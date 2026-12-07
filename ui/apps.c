@@ -708,8 +708,8 @@ static void meter_set(meter_t *m, float v)
 static struct {
     meter_t m[5];
     lv_obj_t *state, *grid, *vals[5];
-    th_cell_t tc[5 * 12 + 20];
-    int shown[5], want[5], nbody, nsound;
+    th_cell_t tc[5 * 12];
+    int shown[5], want[5];
     lv_timer_t *timer, *fill;
 } care;
 
@@ -719,14 +719,10 @@ static void care_fill(lv_timer_t *t)
     (void)t;
     for (int i = 0; i < 5; i++) {
         if (care.shown[i] == care.want[i]) continue;
-        care.shown[i] += care.shown[i] < care.want[i] ? 1 : -1;
+        if (pip_eco_on()) care.shown[i] = care.want[i];
+        else care.shown[i] += care.shown[i] < care.want[i] ? 1 : -1;
         for (int k = 0; k < 12; k++) th_cell_set(care.grid, &care.tc[i * 12 + k], k < care.shown[i] ? th->text : th->off);
     }
-}
-
-static void care_sound_cells(void) /* the speaker always, its waves only when the sound is on */
-{
-    for (int k = 60 + care.nbody; k < 60 + care.nsound; k++) th_cell_set(care.grid, &care.tc[k], voice_volume() > 0 ? th->text : TH_NONE);
 }
 
 static void care_tick(lv_timer_t *t)
@@ -752,19 +748,6 @@ static void care_tick(lv_timer_t *t)
     lv_label_set_text(care.state, th_label(s));
 }
 
-static void care_sound(lv_event_t *e)
-{
-    lv_obj_t *b = lv_event_get_target(e);
-    voice_set_volume(voice_volume() > 0 ? 0 : 0.8f);
-    if (TH_TERMINAL) {
-        care_sound_cells();
-        if (voice_volume() > 0) voice_say(VOICE_HAPPY);
-        return;
-    }
-    lv_label_set_text(lv_obj_get_child(b, 0), voice_volume() > 0 ? LV_SYMBOL_AUDIO : LV_SYMBOL_CLOSE);
-    if (voice_volume() > 0) voice_say(VOICE_HAPPY);
-}
-
 static void care_feed(lv_event_t *e) { (void)e; pip_action(PIP_ACT_FEED); shell_home(); }
 static void care_play(lv_event_t *e) { (void)e; pip_action(PIP_ACT_PLAY); shell_home(); }
 
@@ -781,17 +764,9 @@ static void care_open_term(lv_obj_t *scr, const char *const *names)
         for (int k = 0; k < 12; k++) care.tc[i * 12 + k] = (th_cell_t){(int16_t)(196 + k * 11), (int16_t)y, 9, 16, th->off};
         care.shown[i] = 0;
     }
-    th_button_at(scr, 88, 292, 120, "кормить", true, care_feed);
-    th_button_at(scr, 218, 292, 108, "играть", false, care_play);
-    lv_obj_t *snd = th_button_at(scr, 336, 292, 44, "", false, care_sound);
-    lv_obj_delete(lv_obj_get_child(snd, 0));
-    /* a speaker in 4 px cells inside the outlined button; its waves go when the sound is off */
-    static const char *const speaker[] = {"0001", "0011", "1111", "1111", "1111", "0011", "0001"},
-                             *const waves[] = {"01", "00", "10", "10", "10", "00", "01"};
-    care.nbody = th_pattern(care.tc + 60, speaker, 7, 341, 297, 5, 4, th->text);
-    care.nsound = care.nbody + th_pattern(care.tc + 60 + care.nbody, waves, 7, 366, 297, 5, 4, th->text);
-    care.grid = th_cells(scr, care.tc, 60 + care.nsound);
-    care_sound_cells();
+    th_button_at(scr, 96, 292, 130, "кормить", true, care_feed);
+    th_button_at(scr, 240, 292, 130, "играть", false, care_play);
+    care.grid = th_cells(scr, care.tc, 60);
     th_footer(scr, TH_DOWN " назад", 365);
     care.fill = lv_timer_create(care_fill, 40, NULL);
 }
@@ -826,7 +801,6 @@ static void care_open(lv_obj_t *scr)
     lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 340);
     th_button(row, "Кормить", true, care_feed);
     th_button(row, "Играть", false, care_play);
-    th_button(row, voice_volume() > 0 ? LV_SYMBOL_AUDIO : LV_SYMBOL_CLOSE, false, care_sound);
     care_tick(NULL);
     care.timer = lv_timer_create(care_tick, 500, NULL);
 }

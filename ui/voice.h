@@ -27,6 +27,7 @@ enum {
 
 void voice_init(int sample_rate);
 void voice_on_sound(void (*wake)(void));
+void voice_set_enabled(bool enabled);
 void voice_say(int sound);       /* replaces whatever is playing */
 void voice_set_volume(float v);  /* 0 = mute .. 1 */
 float voice_volume(void);

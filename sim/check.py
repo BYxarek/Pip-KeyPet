@@ -450,8 +450,14 @@ ticks = loudness("0.1:H3 0.2:P 0.6:d233,330 0.63:m233,280 0.66:m233,230 0.69:m23
 ok &= check("the menu wheel clicks as rows pass, silent before", ticks[0] < 50 and ticks[1] > 300, ticks)
 curse = loudness("0:nswearing", 11, [(0, 0.5), (1.2, 4.8), (5.0, 5.5), (6.2, 9.8), (10.0, 10.5)])
 ok &= check("swearing: one curse and its beep every 5 s, quiet between", min(curse[0::2]) > 1000 and max(curse[1::2]) < 50, curse)
-muted = loudness("0.01:H0 0.2:ocare 0.5:d378,366 0.55:u 1:B 1.4:B 2:d233,233 2.05:u", 2.6, [(2.05, 2.4)])[0]
-ok &= check("sound off in the care app mutes him", muted < 50, muted)
+mute = "0.05:v0 "
+_, clicks = loudness(mute + "0.1:H3 0.2:P 0.6:d233,330 0.63:m233,280 0.66:m233,230 0.69:m233,180 0.7:u", 2.0, [(0.3, 0.55), (0.6, 1.4)])
+silent_ring = loudness(mute + "0.01:H0 0.2:otimer 0.4:d62,320 0.5:m85,350 0.6:m100,372 0.7:u 0.9:d179,325 0.95:u", 63, [(61, 62.5)])[0]
+before, after, resumed, new_poke = loudness("0.1:nswearing 0.3:v0 0.4:v1 2.0:d233,233 2.05:u", 2.5,
+                                           [(0.15, 0.28), (0.32, 0.4), (0.42, 0.85), (2, 2.25)])
+ok &= check("mute stops menu clicks and the timer", clicks == silent_ring == 0, (clicks, silent_ring))
+ok &= check("mute cancels a phrase and re-enabling plays only new sounds",
+            before > 1000 and after == resumed == 0 and new_poke > 1000, (before, after, resumed, new_poke))
 
 # Quick QR: every code on screen must scan back to its link (a phone camera's job, done by OpenCV)
 try:
