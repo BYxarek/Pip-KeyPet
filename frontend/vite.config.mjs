@@ -9,11 +9,20 @@ export default defineConfig(({mode}) => {
     plugins: [{
       name: 'font-license',
       generateBundle() {
-        this.emitFile({type: 'asset', name: 'figtree-OFL.txt',
-          source: readFileSync(resolve('node_modules/@fontsource/figtree/LICENSE'))});
+        const fontPackages = [
+          ['figtree', '@fontsource/figtree'], ['outfit', '@fontsource-variable/outfit'],
+          ['sarina', '@fontsource/sarina'], ['jetbrains-mono', '@fontsource-variable/jetbrains-mono'],
+        ];
+        for (const [name, pkg] of fontPackages) {
+          this.emitFile({type: 'asset', name: name + '-OFL.txt',
+            source: readFileSync(resolve('node_modules', pkg, 'LICENSE'))});
+        }
       },
     }],
-    resolve: {alias: {'@astryxdesign/theme-neutral/fonts.css': resolve('fonts.css')}},
+    resolve: {alias: {
+      '@astryxdesign/theme-neutral/fonts.css': resolve('fonts.css'),
+      '@astryxdesign/theme-butter/fonts.css': resolve('butter-fonts.css'),
+    }},
     esbuild: {jsx: 'automatic'},
     build: {
       target: 'chrome120',

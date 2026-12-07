@@ -13,7 +13,7 @@ internal object PipReleases {
     private const val API = "https://api.github.com/repos/BYxarek/Pip-KeyPet/releases?per_page=60"
     private val tagPattern = Regex("v?[0-9]+(?:[.][0-9]+){1,2}(?:-[a-zA-Z0-9.]+)?")
     private val apkPattern = Regex("Pip-Android-[0-9]+[.][0-9]+(?:[.][0-9]+)?(?:-rc[.][0-9]+)?[.]apk")
-    private val firmware = setOf("keypet-c.bin", "keypet-rust.bin", "keypet.bin")
+    private val firmware = setOf("keypet-c.bin", "keypet.bin")
 
     data class Asset(val tag: String, val name: String, val size: Int, val digest: String?) {
         val url: String get() = "$REPO/releases/download/$tag/$name"

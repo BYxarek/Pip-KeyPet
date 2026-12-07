@@ -2,7 +2,6 @@
    Colours, fonts, the clock face and the meters come from the current theme (theme.h). */
 #include "doodle.h"
 #include "maze.h"
-#include "mic.h"
 #include "phone.h"
 #include "pip.h"
 #include "profile.h"
@@ -405,51 +404,6 @@ static void timer_close(void)
     lv_timer_delete(tm_.ui);
     tm_.arc = NULL;
     tm_.open = false;
-}
-
-/* ================= torch: the whole AMOLED as a lamp; tap for colour, drag up/down for brightness ================= */
-
-static struct {
-    lv_obj_t *scr, *hint;
-    int color;
-    float level;
-    int32_t drag_y;
-} tc = {.level = 1};
-
-static void torch_paint(void)
-{
-    static const uint32_t colors[] = {0xFFFFFF, 0xFFD9A0, 0xFF2A1A};
-    uint32_t c = colors[tc.color];
-    lv_obj_set_style_bg_image_src(tc.scr, NULL, 0);
-    lv_obj_set_style_bg_color(tc.scr, lv_color_make((uint8_t)((c >> 16 & 255) * tc.level), (uint8_t)((c >> 8 & 255) * tc.level),
-                                                    (uint8_t)((c & 255) * tc.level)), 0);
-}
-
-static void torch_input(lv_event_t *e)
-{
-    lv_event_code_t code = lv_event_get_code(e);
-    lv_point_t p;
-    lv_indev_get_point(lv_indev_active(), &p);
-    if (code == LV_EVENT_PRESSED) tc.drag_y = p.y;
-    else if (code == LV_EVENT_PRESSING) {
-        tc.level = fmaxf(0.15f, fminf(1, tc.level - (p.y - tc.drag_y) / 300.0f));
-        tc.drag_y = p.y;
-        torch_paint();
-    } else if (code == LV_EVENT_SHORT_CLICKED) {
-        tc.color = (tc.color + 1) % 3;
-        torch_paint();
-    }
-}
-
-static void torch_open(lv_obj_t *scr)
-{
-    tc.scr = scr;
-    torch_paint();
-    tc.hint = th_text(scr, th->small, 0x777777, "тап — цвет\nвверх/вниз — яркость");
-    lv_obj_center(tc.hint);
-    lv_obj_fade_out(tc.hint, 600, 1800);
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(scr, torch_input, LV_EVENT_ALL, NULL);
 }
 
 /* ================= quick QR: your links to show people; swipe left/right ================= */
@@ -1397,110 +1351,6 @@ static void badge_open(lv_obj_t *scr)
     badge_build();
 }
 
-/* ================= noise: a sound level meter for the studio, the colour says how quiet it is ================= */
-
-#define NZ_LO 20  /* the dial's range, dB */
-#define NZ_HI 100
-#define NZ_BARS 40 /* the last 20 s, a bar per half second */
-
-static const struct { float below; uint32_t color; const char *word; } nz_bands[] = {
-    {30, 0x34C759, "тишина"}, {40, 0x9BE15D, "тихо"}, {55, 0xFFD60A, "разговор"}, {70, 0xFF9F0A, "шумно"}, {999, 0xFF453A, "громко"},
-};
-
-static struct {
-    lv_obj_t *arc, *num, *unit, *word, *span, *bars;
-    th_cell_t cells[NZ_BARS];
-    lv_timer_t *timer;
-    float slow, peak, lo, hi, hist[NZ_BARS];
-    int n, ticks;
-} nz;
-
-static int nz_band(float db)
-{
-    int i = 0;
-    while (db >= nz_bands[i].below) i++;
-    return i;
-}
-
-static void nz_reset(void) { nz.lo = 999, nz.hi = 0, nz.n = 0, nz.slow = 0; }
-
-static void nz_update(lv_timer_t *t)
-{
-    (void)t;
-    if (!mic_on()) return;
-    float db = mic_db();
-    nz.slow = nz.slow ? nz.slow + (db - nz.slow) * 0.1f : db; /* about a second: the number holds still enough to read */
-    nz.peak = fmaxf(nz.peak, db);
-    int b = nz_band(nz.slow);
-    uint32_t c = nz_bands[b].color;
-    lv_arc_set_value(nz.arc, (int32_t)fminf(NZ_HI, fmaxf(NZ_LO, db)));
-    lv_obj_set_style_arc_color(nz.arc, lv_color_hex(nz_bands[nz_band(db)].color), LV_PART_INDICATOR);
-    lv_label_set_text_fmt(nz.num, "%d", (int)lroundf(nz.slow));
-    lv_obj_set_style_text_color(nz.num, lv_color_hex(c), 0);
-    lv_label_set_text(nz.word, th_label(nz_bands[b].word));
-    lv_obj_set_style_text_color(nz.word, lv_color_hex(c), 0);
-    if (++nz.ticks % 5) return;
-    /* every half second: a bar of the loudest moment in it, and the session's quietest and loudest */
-    nz.lo = fminf(nz.lo, nz.slow), nz.hi = fmaxf(nz.hi, nz.peak);
-    memmove(nz.hist, nz.hist + 1, sizeof nz.hist - sizeof nz.hist[0]);
-    nz.hist[NZ_BARS - 1] = nz.peak, nz.peak = 0, nz.n++;
-    for (int i = 0; i < NZ_BARS; i++) {
-        float v = nz.hist[i];
-        int h = v > 0 ? 3 + (int)(fminf(1, fmaxf(0, (v - NZ_LO) / (NZ_HI - NZ_LO))) * 44) : 3;
-        nz.cells[i].y = (int16_t)(352 - h), nz.cells[i].h = (int16_t)h;
-        nz.cells[i].color = v > 0 ? nz_bands[nz_band(v)].color : th_off();
-    }
-    lv_obj_invalidate(nz.bars);
-    char s[48];
-    snprintf(s, sizeof s, "мин %d   макс %d", (int)lroundf(nz.lo), (int)lroundf(nz.hi));
-    lv_label_set_text(nz.span, th_label(s));
-}
-
-static void nz_tap(lv_event_t *e) { (void)e; nz_reset(), memset(nz.hist, 0, sizeof nz.hist), nz.ticks = 4, nz_update(NULL); }
-
-static void nz_close(void)
-{
-    if (nz.timer) lv_timer_delete(nz.timer), nz.timer = NULL;
-}
-
-static void nz_open(lv_obj_t *scr)
-{
-    nz_reset();
-    memset(nz.hist, 0, sizeof nz.hist);
-    nz.peak = 0, nz.ticks = 0;
-    /* the dial: 20..100 dB over three quarters of a turn, open at the bottom */
-    lv_obj_t *a = nz.arc = lv_arc_create(scr);
-    lv_obj_set_size(a, 420, 420);
-    lv_obj_center(a);
-    lv_obj_remove_flag(a, LV_OBJ_FLAG_CLICKABLE);
-    lv_arc_set_rotation(a, 135);
-    lv_arc_set_bg_angles(a, 0, 270);
-    lv_arc_set_range(a, NZ_LO, NZ_HI);
-    lv_arc_set_value(a, NZ_LO);
-    lv_obj_set_style_bg_opa(a, LV_OPA_TRANSP, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(a, 0, LV_PART_KNOB);
-    lv_obj_set_style_arc_width(a, 10, 0);
-    lv_obj_set_style_arc_color(a, lv_color_hex(th->faint), 0);
-    lv_obj_set_style_arc_width(a, 10, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(a, th->radius > 0, 0);
-    lv_obj_set_style_arc_rounded(a, th->radius > 0, LV_PART_INDICATOR);
-    nz.num = th_text(scr, th->digits, th->text, mic_on() ? "" : "--");
-    lv_obj_align(nz.num, LV_ALIGN_CENTER, 0, -50);
-    nz.unit = th_text(scr, th->small, th->dim, "");
-    lv_label_set_text(nz.unit, "дБ"); /* the unit keeps its case */
-    lv_obj_align(nz.unit, LV_ALIGN_CENTER, 0, 14);
-    nz.word = th_text(scr, th->body, th->dim, mic_on() ? "" : "нет микрофона");
-    lv_obj_align(nz.word, LV_ALIGN_CENTER, 0, 52);
-    for (int i = 0; i < NZ_BARS; i++) nz.cells[i] = (th_cell_t){(int16_t)(SCR / 2 - NZ_BARS * 6 / 2 + i * 6), 349, 4, 3, th_off()};
-    nz.bars = th_cells(scr, nz.cells, NZ_BARS);
-    nz.span = th_text(scr, th->tiny, th_mute(), "");
-    lv_obj_align(nz.span, LV_ALIGN_TOP_MID, 0, 364);
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE); /* a tap starts the min/max and the bars over */
-    lv_obj_add_event_cb(scr, nz_tap, LV_EVENT_SHORT_CLICKED, NULL);
-    nz.timer = lv_timer_create(nz_update, 100, NULL);
-    nz_update(NULL);
-}
-
 /* ================= style: pick a theme ================= */
 
 static void style_apply(void *i) { shell_set_theme((int)(intptr_t)i); }
@@ -1606,7 +1456,8 @@ static void games_open(lv_obj_t *scr)
     th_header(scr, "пип-01 // игры", 40);
     int n = 0;
     for (int i = app_count; i < app_total; i++) n += apps[i].group && !strcmp(apps[i].group, "games");
-    int pitch = n > 5 ? 52 : 60, y = SCR / 2 - n * pitch / 2 + 8, k = 0;
+    int pitch = n > 6 ? 40 : n > 5 ? 52 : 60;
+    int y = SCR / 2 - n * pitch / 2 + 8, k = 0;
     for (int i = app_count; i < app_total; i++) {
         if (!apps[i].group || strcmp(apps[i].group, "games")) continue;
         lv_obj_t *r = th_box(scr, 40, y + k * pitch, SCR - 80, pitch - 4, th->radius, th->bg);
@@ -2311,19 +2162,268 @@ static void dc_open(lv_obj_t *scr)
     dc.timer = lv_timer_create(dc_step, 16, NULL);
 }
 
+/* ================= fruit reels and red/black wheel ================= */
+
+enum { REEL_COUNT = 3, FRUIT_COUNT = 4, FRUIT_STEP = 76, CONFETTI_COUNT = 16, WHEEL_SLICES = 19, WHEEL_NORMAL_WEIGHT = 20 };
+static const uint32_t spin_red = 0xE32B50, spin_white = 0xF5F5EF, spin_green = 0x22AA69;
+
+static uint32_t wheel_color(int sector)
+{
+    return sector == 0 ? spin_green : sector % 2 ? spin_red : spin_white;
+}
+
+static int wheel_edge(int sector)
+{
+    return sector * 360 / WHEEL_SLICES;
+}
+static struct {
+    lv_timer_t *timer;
+    lv_obj_t *status, *reels[REEL_COUNT][2][FRUIT_COUNT], *confetti[CONFETTI_COUNT];
+    lv_obj_t *arcs[WHEEL_SLICES], *numbers[WHEEL_SLICES], *hub;
+    int fruit[REEL_COUNT], steps[REEL_COUNT], angle, target_angle, pick;
+    uint32_t started;
+    float rest;
+    bool wheel, win, revealed;
+} spin;
+
+static void spin_fruit(lv_obj_t *fruit, int id)
+{
+    static const uint32_t body[] = {0xFF535D, 0xFFD747, 0xFFA233, 0xA969F2};
+    const uint32_t leaf = 0x70D68C;
+    if (id == 3) {
+        th_box(fruit, 30, 7, 17, 7, 4, leaf);
+        dot(fruit, 27, 24, 23, body[id]);
+        dot(fruit, 43, 26, 23, body[id]);
+        dot(fruit, 22, 38, 21, 0x9859DE);
+        dot(fruit, 38, 40, 23, body[id]);
+        dot(fruit, 30, 53, 19, 0x8744C5);
+    } else if (id == 1) {
+        th_box(fruit, 10, 17, 50, 37, 19, body[id]);
+        dot(fruit, 10, 36, 10, body[id]);
+        dot(fruit, 60, 34, 10, body[id]);
+        th_box(fruit, 36, 10, 17, 7, 4, leaf);
+        dot(fruit, 27, 29, 8, 0xFFF29F);
+    } else if (id == 0) {
+        dot(fruit, 25, 36, 36, body[id]);
+        dot(fruit, 43, 36, 36, body[id]);
+        th_box(fruit, 32, 10, 6, 14, 3, 0xA65E46);
+        th_box(fruit, 37, 10, 17, 8, 4, leaf);
+        dot(fruit, 22, 29, 9, 0xFF9C9C);
+    } else {
+        dot(fruit, 34, 36, 47, body[id]);
+        th_box(fruit, 35, 10, 17, 8, 4, leaf);
+        dot(fruit, 24, 25, 9, 0xFFD58D);
+        dot(fruit, 48, 41, 5, 0xE4812B);
+        dot(fruit, 43, 49, 4, 0xE4812B);
+    }
+}
+
+static void spin_reel(int reel, int advance)
+{
+    int first = (spin.fruit[reel] + advance / FRUIT_STEP) % FRUIT_COUNT;
+    int shift = advance % FRUIT_STEP;
+    for (int copy = 0; copy < 2; copy++) {
+        int active = (first + copy) % FRUIT_COUNT;
+        for (int id = 0; id < FRUIT_COUNT; id++) {
+            lv_obj_t *fruit = spin.reels[reel][copy][id];
+            lv_obj_set_flag(fruit, LV_OBJ_FLAG_HIDDEN, id != active || (copy && !shift));
+            if (id == active) lv_obj_set_y(fruit, 11 + copy * FRUIT_STEP - shift);
+        }
+    }
+}
+
+static void spin_wheel_draw(int angle)
+{
+    angle %= 360;
+    for (int i = 0; i < WHEEL_SLICES; i++) {
+        lv_arc_set_rotation(spin.arcs[i], angle);
+        int middle = angle + (wheel_edge(i) + wheel_edge(i + 1)) / 2;
+        int x = lv_trigo_cos(middle) * 108 / 32768;
+        int y = lv_trigo_sin(middle) * 108 / 32768;
+        lv_obj_align(spin.numbers[i], LV_ALIGN_CENTER, x, y - 4);
+    }
+}
+
+static float spin_ease(uint32_t elapsed, uint32_t duration)
+{
+    if (elapsed >= duration) return 1;
+    float tail = 1 - (float)elapsed / duration;
+    return 1 - tail * tail * tail;
+}
+
+static void spin_status(const char *text, uint32_t color)
+{
+    lv_label_set_text(spin.status, th_label(text));
+    lv_obj_set_style_text_color(spin.status, lv_color_hex(color), 0);
+}
+
+static void spin_close(void)
+{
+    if (spin.timer) lv_timer_delete(spin.timer), spin.timer = NULL;
+}
+
+static void spin_celebrate(uint32_t elapsed)
+{
+    for (int i = 0; i < CONFETTI_COUNT; i++) {
+        int angle = i * 360 / CONFETTI_COUNT + (int)(elapsed / 24);
+        int radius = 135 + (int)(elapsed / 22) + (i % 3) * 5;
+        int x = SCR / 2 + lv_trigo_cos(angle) * radius / 32768;
+        int y = SCR / 2 + lv_trigo_sin(angle) * radius * 2 / (3 * 32768);
+        lv_obj_set_pos(spin.confetti[i], x - 4, y - 4);
+        lv_obj_set_style_opa(spin.confetti[i], 255 - elapsed * 255 / 1000, 0);
+        lv_obj_remove_flag(spin.confetti[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void spin_frame(lv_timer_t *timer)
+{
+    (void)timer;
+    uint32_t elapsed = lv_tick_elaps(spin.started);
+    uint32_t duration = spin.wheel ? 2350 : 2100;
+    if (elapsed >= duration) elapsed = duration;
+    if (spin.wheel) {
+        int angle = spin.angle + (int)((spin.target_angle - spin.angle) * spin_ease(elapsed, duration));
+        spin_wheel_draw(angle);
+    } else {
+        for (int i = 0; i < REEL_COUNT; i++)
+            spin_reel(i, (int)(spin.steps[i] * FRUIT_STEP * spin_ease(elapsed, 1500 + i * 300)));
+    }
+    if (elapsed < duration) return;
+
+    if (spin.wheel) {
+        spin.angle = spin.target_angle % 360;
+        recolor(spin.hub, wheel_color(spin.pick));
+        const char *color = spin.pick == 0 ? "Зелёное" : spin.pick % 2 ? "Красное" : "Белое";
+        char result[48];
+        snprintf(result, sizeof result, "%d · %s", spin.pick, color);
+        spin_status(result, th->text);
+        for (int i = 0; i < 2; i++) {
+            lv_obj_t *eye = lv_obj_get_child(spin.hub, i);
+            recolor(eye, spin.pick && spin.pick % 2 == 0 ? 0x242530 : 0xFFFFFF);
+        }
+    } else {
+        if (!spin.revealed) {
+            const int first = (spin.fruit[0] + spin.steps[0]) % FRUIT_COUNT;
+            spin.win = true;
+            for (int i = 0; i < REEL_COUNT; i++)
+                spin.win &= (spin.fruit[i] + spin.steps[i]) % FRUIT_COUNT == first;
+            spin_status(spin.win ? "Три в ряд!" : "Ещё попытка?", spin.win ? th->good : th->text);
+            spin.revealed = true;
+        }
+        uint32_t effect = lv_tick_elaps(spin.started) - duration;
+        if (spin.win && effect < 1000) {
+            spin_celebrate(effect);
+            return;
+        }
+        for (int i = 0; i < CONFETTI_COUNT; i++) lv_obj_add_flag(spin.confetti[i], LV_OBJ_FLAG_HIDDEN);
+        for (int i = 0; i < REEL_COUNT; i++) spin.fruit[i] = (spin.fruit[i] + spin.steps[i]) % FRUIT_COUNT;
+    }
+    spin_close();
+}
+
+static void spin_start(void)
+{
+    if (spin.timer) return;
+    if (spin.wheel) {
+        /* One ticket for green, twenty for each red or white number. */
+        int ticket = lv_rand(0, (WHEEL_SLICES - 1) * WHEEL_NORMAL_WEIGHT);
+        spin.pick = ticket ? 1 + (ticket - 1) / WHEEL_NORMAL_WEIGHT : 0;
+        int offset = lv_rand(wheel_edge(spin.pick) + 4, wheel_edge(spin.pick + 1) - 4);
+        /* LVGL starts at 3 o'clock. Land inside the selected sector at the 12 o'clock marker. */
+        int stop = (630 - offset) % 360;
+        spin.target_angle = spin.angle + 4 * 360 + (360 + stop - spin.angle) % 360;
+        recolor(spin.hub, th->panel);
+        for (int i = 0; i < 2; i++) recolor(lv_obj_get_child(spin.hub, i), 0xFFFFFF);
+    } else {
+        for (int i = 0; i < REEL_COUNT; i++) spin.steps[i] = (i + 2) * FRUIT_COUNT + lv_rand(0, FRUIT_COUNT - 1);
+    }
+    spin.revealed = false;
+    spin_status("Крутим…", th->dim);
+    spin.started = lv_tick_get();
+    spin.timer = lv_timer_create(spin_frame, 32, NULL);
+}
+
+static void spin_tap(lv_event_t *event) { (void)event; spin_start(); }
+static void spin_imu(float ax, float ay, float az, float dt)
+{
+    if (jolt(ax, ay, az, dt, &spin.rest)) spin_start();
+}
+
+static void spin_open(lv_obj_t *scr, bool wheel)
+{
+    memset(&spin, 0, sizeof spin);
+    spin.wheel = wheel;
+    const char *title = wheel ? "Красное / чёрное" : "Фруктовая рулетка";
+    th_header(scr, title, 54);
+
+    if (wheel) {
+        dot(scr, 233, 229, 264, th->faint);
+        for (int i = 0; i < WHEEL_SLICES; i++) {
+            lv_obj_t *arc = spin.arcs[i] = lv_arc_create(scr);
+            lv_obj_set_size(arc, 254, 254);
+            lv_obj_align(arc, LV_ALIGN_CENTER, 0, -4);
+            lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_pad_all(arc, 0, LV_PART_MAIN);
+            lv_obj_set_style_arc_width(arc, 66, LV_PART_MAIN);
+            lv_obj_set_style_arc_rounded(arc, false, LV_PART_MAIN);
+            lv_obj_set_style_arc_color(arc, lv_color_hex(wheel_color(i)), LV_PART_MAIN);
+            lv_obj_set_style_arc_opa(arc, LV_OPA_COVER, LV_PART_MAIN);
+            lv_obj_set_style_arc_opa(arc, LV_OPA_TRANSP, LV_PART_INDICATOR);
+            lv_obj_set_style_bg_opa(arc, LV_OPA_TRANSP, LV_PART_KNOB);
+            lv_arc_set_bg_angles(arc, wheel_edge(i), wheel_edge(i + 1));
+        }
+        for (int i = 0; i < WHEEL_SLICES; i++) {
+            char number[4];
+            snprintf(number, sizeof number, "%d", i);
+            spin.numbers[i] = th_text(scr, th->tiny_bold, i && i % 2 == 0 ? 0x242530 : 0xFFFFFF, number);
+        }
+        spin_wheel_draw(0);
+        spin.hub = dot(scr, 233, 229, 96, th->panel);
+        dot(spin.hub, 35, 48, 14, 0xFFFFFF);
+        dot(spin.hub, 61, 48, 14, 0xFFFFFF);
+        dot(scr, 233, 101, 14, 0xFFD747);
+    } else {
+        th_box(scr, 83, 171, 300, 114, 28, th->faint);
+        for (int i = 0; i < REEL_COUNT; i++) {
+            lv_obj_t *reel = th_box(scr, 94 + i * 94, 182, 90, 92, 20, th->panel);
+            spin.fruit[i] = i;
+            for (int copy = 0; copy < 2; copy++) {
+                for (int id = 0; id < FRUIT_COUNT; id++) {
+                    lv_obj_t *fruit = spin.reels[i][copy][id] = th_box(reel, 10, 11, 70, 70, 0, th->panel);
+                    lv_obj_set_style_bg_opa(fruit, LV_OPA_TRANSP, 0);
+                    spin_fruit(fruit, id);
+                }
+            }
+            spin_reel(i, 0);
+        }
+        static const uint32_t confetti_colors[] = {0xFFD747, 0xE73657, 0x70D68C, 0xA969F2};
+        for (int i = 0; i < CONFETTI_COUNT; i++) {
+            spin.confetti[i] = dot(scr, 233, 233, 6 + i % 4, confetti_colors[i % 4]);
+            lv_obj_add_flag(spin.confetti[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    spin.status = th_text(scr, wheel ? th->small : th->body, th->dim, wheel ? "Коснись или встряхни" : "Собери три в ряд");
+    lv_obj_align(spin.status, LV_ALIGN_TOP_MID, 0, wheel ? 363 : 311);
+    if (!wheel)
+        lv_obj_align(th_text(scr, th->small, th->dim, "Коснись или встряхни"), LV_ALIGN_TOP_MID, 0, 352);
+    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(scr, spin_tap, LV_EVENT_SHORT_CLICKED, NULL);
+}
+
+static void fruit_open(lv_obj_t *scr) { spin_open(scr, false); }
+static void wheel_open(lv_obj_t *scr) { spin_open(scr, true); }
+
 /* ================= the list: the first one sits in the middle of the honeycomb ================= */
 
 const app_t apps[] = {
     {.id = "clock", .name = "Часы", .icon = ICON_CLOCK, .color = 0x0091FF, .open = clock_open, .close = clock_close},
     {.id = "care", .name = "Пип", .icon = ICON_PIP, .color = 0x00DAC3, .open = care_open, .close = care_close},
     {.id = "qr", .name = "Quick QR", .icon = ICON_QR, .color = 0x48484A, .open = qr_open, .close = qr_close, .awake = true},
-    {.id = "noise", .name = "Шумомер", .icon = ICON_NOISE, .color = 0x34C759, .open = nz_open, .close = nz_close, .awake = true},
     {.id = "badge", .name = "Бейдж", .icon = ICON_BADGE, .color = 0x6D7CFF, .open = badge_open, .button = badge_button, .awake = true},
     {.id = "timer", .name = "Таймер", .icon = ICON_TIMER, .color = 0xFF9230, .open = timer_open, .close = timer_close,
      .button = timer_button, .awake = true},
     {.id = "stopwatch", .name = "Секундомер", .icon = ICON_STOPWATCH, .color = 0xFF4245, .open = sw_open, .close = sw_close,
      .button = sw_button, .awake = true},
-    {.id = "torch", .name = "Фонарик", .icon = ICON_TORCH, .color = 0xFFD600, .open = torch_open, .awake = true},
     {.id = "games", .name = "Игры", .icon = ICON_GAME, .color = 0xDB34F2, .open = games_open},
     {.id = "style", .name = "Настройки", .icon = ICON_THEME, .color = 0x3CD3FE, .open = style_open, .button = style_button},
     {.id = "notify", .name = "Уведомления", .icon = ICON_BELL, .color = 0xFF375F, .open = phone_notify_open, .close = phone_notify_close,
@@ -2335,9 +2435,6 @@ const app_t apps[] = {
     {.id = "recorder", .name = "Диктофон", .icon = ICON_NOISE, .color = 0xFF375F, .open = phone_recorder_open,
      .close = phone_recorder_close, .button = phone_recorder_button},
     {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close},
-    {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
-     .button = phone_remote_button,
-     .button_up = phone_remote_button_up, .imu = phone_remote_imu, .gyro = phone_remote_gyro, .awake = true},
     /* the games, listed by "games" and not in the menu */
     {.id = "ball", .name = "Шарик", .icon = ICON_GAME, .color = 0xDB34F2, .open = game_open, .close = game_close, .imu = game_imu,
      .button = game_button, .group = "games"},
@@ -2350,8 +2447,12 @@ const app_t apps[] = {
      .group = "games"},
     {.id = "maze", .name = "Лабиринт", .icon = ICON_MAZE, .open = mz_open, .close = mz_close, .imu = mz_imu, .button = mz_button,
      .group = "games"},
+    {.id = "fruit", .name = "Фруктовая рулетка", .icon = ICON_GAME, .color = 0xFFA233, .open = fruit_open,
+     .close = spin_close, .imu = spin_imu, .group = "games"},
+    {.id = "wheel", .name = "Красное / чёрное", .icon = ICON_GAME, .color = 0xE73657, .open = wheel_open,
+     .close = spin_close, .imu = spin_imu, .group = "games"},
 };
 const int app_total = sizeof apps / sizeof apps[0];
-const int app_count = app_total - 6; /* the games above are not in the menu */
+const int app_count = app_total - 8; /* the games above are not in the menu */
 
 void apps_init(void) { lv_timer_create(timer_watch, 250, NULL); }

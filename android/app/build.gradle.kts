@@ -26,7 +26,7 @@ val buildAstryx by tasks.registering(BuildAstryx::class) {
   workingDir(astryxFrontend)
   commandLine(npm, "run", "build:android")
   inputs.files(fileTree(astryxFrontend) {
-    include("*.jsx", "*.js", "*.mjs", "*.css", "mobile.html", "package.json", "package-lock.json")
+    include("*.jsx", "*.js", "*.mjs", "*.css", "mobile.html", "package.json", "package-lock.json", "mood-faces/*.webp")
   }, rootProject.file("../docs/icons/pip-192.png"))
   outputDirectory.set(astryxOutput)
 }
@@ -38,8 +38,8 @@ android {
     applicationId = "com.keypet.pip"
     minSdk = 31
     targetSdk = 36
-    versionCode = 5
-    versionName = "1.1-rc.4"
+    versionCode = 7
+    versionName = "1.1-rc.6"
   }
 
   buildTypes {

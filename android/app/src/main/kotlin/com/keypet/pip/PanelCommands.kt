@@ -56,8 +56,8 @@ internal fun savePanelSetting(service: PipService, action: String, data: JSONObj
 
 private val staticCommands = setOf("dev 0", "dev 1", "auto", "meet", "feed", "play", "sleep", "wake", "rare",
     "game 0", "game 1", "game 2", "btn 0", "btn 1", "home")
-private val boardApps = setOf("clock", "care", "qr", "noise", "badge", "timer", "stopwatch", "torch", "games",
-    "style", "notify", "music", "camera", "recorder", "bt", "remote", "ball", "xo", "eight", "coin", "dice", "maze")
+private val boardApps = setOf("clock", "care", "qr", "badge", "timer", "stopwatch", "games",
+    "style", "notify", "music", "camera", "recorder", "bt", "ball", "xo", "eight", "coin", "dice", "maze", "fruit", "wheel")
 
 internal fun diagnosticCommand(command: String, state: PanelState): String? {
     if (command in staticCommands) return command

@@ -5,3 +5,17 @@ body {
 }
 
 .release-notes { white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 15rem; overflow: auto; }
+
+.pip-portrait {
+  inline-size: min(100%, 22rem);
+  block-size: auto;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 50%;
+}
+
+.pip-mobile-nav { display: none; }
+@media (max-width: 47.99rem) {
+  .pip-mobile-nav { display: block; }
+  .pip-desktop-nav { display: none; }
+}

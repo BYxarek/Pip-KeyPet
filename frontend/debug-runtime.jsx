@@ -1,6 +1,6 @@
 import {ControlButtons, TuningGroup, renderControls} from './controls.jsx';
 import {EmotionPicker} from './emotion-picker.jsx';
-export const APPS = ['clock', 'care', 'qr', 'noise', 'badge', 'timer', 'stopwatch', 'torch', 'games', 'style', 'notify', 'music', 'camera', 'xo', 'eight', 'coin', 'dice', 'maze', 'remote', 'ball'];
+export const APPS = ['clock', 'care', 'qr', 'badge', 'timer', 'stopwatch', 'games', 'style', 'notify', 'music', 'camera', 'recorder', 'bt', 'xo', 'eight', 'coin', 'dice', 'maze', 'ball', 'fruit', 'wheel'];
 export function startDiagnostics(root, fields, send) {
 const $ = id => fields.get(id) ?? root.querySelector('#' + id);
 const NEED = ['еда', 'энергия', 'веселье', 'внимание', 'прогулки'];

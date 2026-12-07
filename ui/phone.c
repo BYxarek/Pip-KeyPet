@@ -38,7 +38,7 @@ static struct {
     uint32_t banner_uid, open_uid;
     int call_phase;
     const char *app; /* the phone app on screen, NULL if none */
-    int host;        /* HOST_*: a computer, for the remote */
+    int host;        /* HOST_*: a computer for media controls */
     bool pair_host;  /* the pairing overlay is the computer's */
     bool mu_phone;   /* the music app drives the iPhone though a computer is here too (a tap switches) */
     void (*host_cb)(int what, int dx, int dy);
@@ -1190,28 +1190,7 @@ bool phone_camera_button(int id)
     return true;
 }
 
-/* ================= the remote: slides, a pointer and scrolling for a computer ================= */
-/* The side buttons turn the slides (page keys); holding the bottom one scrolls: raise Pip and the page goes down, lower
-   it and it comes back, as a touchpad does. A finger held on the screen lets the pointer follow the hand (the
-   gyroscope), a tap clicks. Swipe down to leave, as from any app. */
-
-#define RM_GAIN 16.0f   /* pointer px per degree the hand turns */
-#define RM_SCROLL 0.6f  /* wheel notches per degree the hand tips while the bottom key is held */
-#define RM_DEAD 1.5f    /* deg/s: slower is the hand's tremor and the gyroscope's drift */
-#define RM_TAP_MS 250   /* a touch shorter than this is a click */
-#define RM_DOUBLE_MS 300 /* a second touch this soon after a tap: a double click, or held, a drag */
-#define RM_HOLD_MS 300  /* the bottom key held longer scrolls instead of turning back */
-enum { RM_IDLE, RM_POINTER, RM_SCROLLING };
-static struct {
-    lv_obj_t *scr, *pad, *pad_text, *flash, *grid;
-    th_cell_t ring[40];
-    lv_timer_t *flash_t, *click_t; /* click_t: a tap's click, held back in case a second touch makes it a drag */
-    float bias[3], up[3], fx, fy, sy; /* the gyroscope's drift, where up is (device axes), fractions of a px and a notch */
-    bool has_up, down, key, scrolling; /* a finger on the glass, the bottom key down, and held long enough to scroll */
-    bool second, dragging;             /* this touch came right after a tap; the button is held for it */
-    uint32_t down_at, key_at;
-} rm;
-
+/* Computer pairing and media keys. */
 void phone_on_host(void (*cb)(int, int, int)) { ph.host_cb = cb; }
 int phone_host_state(void) { return ph.host; }
 
@@ -1221,184 +1200,12 @@ void phone_host(int state, uint32_t code)
     if (state == HOST_PAIRING) ph.code = code, ph.pair_host = true, pair_show();
     else if (ph.pair_host) ph.pair_host = false, pair_hide();
     ph.host = state;
-    if (was != state && ph.app && (!strcmp(ph.app, "remote") || !strcmp(ph.app, "music"))) reopen_app();
+    if (was != state && ph.app && !strcmp(ph.app, "music")) reopen_app();
 }
 
 static void host_send(int what, int dx, int dy)
 {
     if (ph.host_cb && ph.host == HOST_ON) ph.host_cb(what, dx, dy);
-}
-
-static void rm_flash_off(lv_timer_t *t)
-{
-    (void)t;
-    rm.flash_t = NULL;
-    lv_label_set_text(rm.flash, "");
-}
-
-static void rm_flash(const char *text) /* what the last press did, for a moment */
-{
-    lv_label_set_text(rm.flash, th_label(text));
-    if (rm.flash_t) lv_timer_reset(rm.flash_t);
-    else rm.flash_t = lv_timer_create(rm_flash_off, 700, NULL), lv_timer_set_repeat_count(rm.flash_t, 1);
-}
-
-static void rm_pad(int mode) /* RM_*: the pad lights while the hand leads the pointer or the page */
-{
-    bool on = mode != RM_IDLE;
-    if (TH_TERMINAL) {
-        for (int i = 0; i < 40; i++) th_cell_set(rm.grid, &rm.ring[i], on ? th->text : th_mute());
-    } else {
-        lv_obj_set_style_border_color(rm.pad, lv_color_hex(on ? th->accent : th->faint), 0);
-    }
-    lv_label_set_text(rm.pad_text, th_label(mode == RM_POINTER ? "указка" : mode == RM_SCROLLING ? "скролл" : "держи палец:\nуказка"));
-}
-
-static void rm_click_now(lv_timer_t *t) /* no second touch came: it was a plain click */
-{
-    (void)t;
-    rm.click_t = NULL;
-    host_send(HOST_CLICK, 0, 0), rm_flash("клик");
-}
-
-static void rm_drag(bool on)
-{
-    if (rm.dragging == on) return;
-    rm.dragging = on;
-    host_send(on ? HOST_DOWN : HOST_UP, 0, 0);
-    lv_label_set_text(rm.pad_text, th_label(on ? "тяну" : rm.down ? "указка" : "держи палец:\nуказка"));
-}
-
-/* tap: a click (a moment late: a second touch may follow); tap twice: a double click; tap, then touch and hold:
-   the button stays down while the hand moves the pointer, and lets go with the finger - drag a window, files */
-static void rm_touch(lv_event_t *e)
-{
-    lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_PRESSED) {
-        rm.down = true, rm.down_at = lv_tick_get(), rm.fx = rm.fy = 0;
-        rm.second = rm.click_t != NULL;
-        if (rm.click_t) lv_timer_delete(rm.click_t), rm.click_t = NULL;
-        if (!rm.scrolling) rm_pad(RM_POINTER);
-    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-        bool tap = code == LV_EVENT_RELEASED && lv_tick_elaps(rm.down_at) < RM_TAP_MS;
-        rm.down = false;
-        if (!rm.scrolling) rm_pad(RM_IDLE);
-        if (rm.dragging) rm_drag(false), rm_flash("отпустил");
-        else if (rm.second && tap) host_send(HOST_CLICK, 0, 0), host_send(HOST_CLICK, 0, 0), rm_flash("двойной клик");
-        else if (tap) rm.click_t = lv_timer_create(rm_click_now, RM_DOUBLE_MS, NULL), lv_timer_set_repeat_count(rm.click_t, 1);
-        rm.second = false;
-    }
-}
-
-void phone_remote_imu(float ax, float ay, float az, float dt) /* gravity, low-passed: which way the hand holds it */
-{
-    float k = rm.has_up ? fminf(1, dt * 4) : 1;
-    rm.up[0] += (ax - rm.up[0]) * k, rm.up[1] += (ay - rm.up[1]) * k, rm.up[2] += (az - rm.up[2]) * k;
-    rm.has_up = true;
-}
-
-void phone_remote_gyro(float gx, float gy, float gz, float dt)
-{
-    float w[3] = {gx - rm.bias[0], gy - rm.bias[1], gz - rm.bias[2]};
-    if (rm.key && !rm.scrolling && lv_tick_elaps(rm.key_at) >= RM_HOLD_MS) rm.scrolling = true, rm.sy = 0, rm_pad(RM_SCROLLING);
-    if (!rm.down && !rm.scrolling) { /* nothing leads: learn the drift, from the quiet moments only */
-        if (fabsf(w[0]) < 8 && fabsf(w[1]) < 8 && fabsf(w[2]) < 8) {
-            float k = 1 - expf(-dt / 2.0f);
-            for (int i = 0; i < 3; i++) rm.bias[i] += w[i] * k;
-        }
-        return;
-    }
-    /* turning about the vertical moves the pointer sideways, tipping about the horizontal "right" moves it up and down,
-       however the hand holds it: upright facing you, or flat in the palm */
-    float u[3] = {0, 1, 0}, n = sqrtf(rm.up[0] * rm.up[0] + rm.up[1] * rm.up[1] + rm.up[2] * rm.up[2]);
-    if (n > 0.3f) u[0] = rm.up[0] / n, u[1] = rm.up[1] / n, u[2] = rm.up[2] / n;
-    float r[3] = {1 - u[0] * u[0], -u[0] * u[1], -u[0] * u[2]}; /* the device's x, levelled */
-    if (fabsf(u[0]) > 0.9f) r[0] = 0, r[1] = -u[0], r[2] = 0;   /* on its side: x points up, take the screen's y */
-    float m = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
-    float yaw = w[0] * u[0] + w[1] * u[1] + w[2] * u[2], pitch = (w[0] * r[0] + w[1] * r[1] + w[2] * r[2]) / m;
-    if (fabsf(yaw) < RM_DEAD) yaw = 0;
-    if (fabsf(pitch) < RM_DEAD) pitch = 0;
-    if (rm.scrolling) { /* raised (tipped back), the page goes down: the content follows the hand */
-        rm.sy += pitch * RM_SCROLL * dt;
-        int n = (int)rm.sy;
-        if (n) host_send(HOST_SCROLL, 0, n), rm.sy -= n;
-        return;
-    }
-    if (rm.down && rm.second && !rm.dragging && lv_tick_elaps(rm.down_at) >= RM_TAP_MS) rm_drag(true); /* tapped, then held */
-    rm.fx += -yaw * RM_GAIN * dt, rm.fy += -pitch * RM_GAIN * dt; /* right-handed: turning right is negative about up */
-    int dx = (int)rm.fx, dy = (int)rm.fy;
-    if (dx || dy) host_send(HOST_MOVE, dx, dy), rm.fx -= dx, rm.fy -= dy;
-}
-
-void phone_remote_open(lv_obj_t *scr)
-{
-    ph.app = "remote";
-    float bias[3] = {rm.bias[0], rm.bias[1], rm.bias[2]}; /* the drift outlives the screen */
-    memset(&rm, 0, sizeof rm);
-    memcpy(rm.bias, bias, sizeof bias);
-    rm.scr = scr;
-    th_header(scr, "пип-01 // пульт", 40);
-    if (ph.host != HOST_ON) { /* how to get a computer here */
-        if (!TH_TERMINAL) {
-            lv_obj_t *img = lv_image_create(scr);
-            lv_image_set_src(img, shell_icon(ICON_REMOTE));
-            lv_obj_align(img, LV_ALIGN_CENTER, 0, -60);
-        } else {
-            th_text_at(scr, th->body, th->text, "нет связи", -1, 150);
-        }
-        lv_obj_t *l = th_text_at(scr, th->tiny, th->dim,
-                                 ph.host == HOST_PAIRING ? "сверьте код на компьютере"
-                                                         : "на компьютере: bluetooth,\nустройство pip.\nпульт листает слайды\nи водит указку",
-                                 -1, TH_TERMINAL ? 200 : 260);
-        lv_obj_set_style_text_line_space(l, 4, 0);
-        footer(scr, TH_DOWN " назад", 404);
-        return;
-    }
-    if (TH_TERMINAL) { /* the pad: a ring of cells */
-        th_ring(rm.ring, 40, 104, 9);
-        rm.grid = th_cells(scr, rm.ring, 40);
-    } else {
-        rm.pad = th_box(scr, SCR / 2 - 104, SCR / 2 - 104, 208, 208, LV_RADIUS_CIRCLE, th->bg);
-        lv_obj_set_style_bg_opa(rm.pad, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(rm.pad, 6, 0);
-        lv_obj_remove_flag(rm.pad, LV_OBJ_FLAG_CLICKABLE);
-    }
-    rm.pad_text = th_text_at(scr, th->small, th->dim, "", -1, SCR / 2 - 30);
-    lv_obj_set_style_text_align(rm.pad_text, LV_TEXT_ALIGN_CENTER, 0);
-    rm.flash = th_text_at(scr, th->body, th->text, "", -1, SCR / 2 + 30);
-    rm_pad(RM_IDLE);
-    if (TH_TERMINAL) footer(scr, TH_UP " дальше   " TH_DOWN " назад", 404), th_text_at(scr, th->tiny, th->dim, "держи нижнюю: скролл", -1, 372);
-    else lv_obj_set_style_text_line_space(th_text_at(scr, th->tiny, th->dim, "кнопки: дальше / назад\nдержи нижнюю: скролл", -1, 366), 4, 0);
-    lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(scr, rm_touch, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(scr, rm_touch, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(scr, rm_touch, LV_EVENT_PRESS_LOST, NULL);
-}
-
-void phone_remote_close(void)
-{
-    if (rm.flash_t) lv_timer_delete(rm.flash_t), rm.flash_t = NULL;
-    if (rm.click_t) lv_timer_delete(rm.click_t), rm.click_t = NULL;
-    if (rm.dragging) rm_drag(false); /* never leave the computer's button held */
-    rm.scr = NULL, rm.down = rm.key = rm.scrolling = false;
-    ph.app = NULL;
-}
-
-bool phone_remote_button(int id) /* top: the next slide; bottom: wait to see if it is held (without a computer: leave) */
-{
-    if (ph.host != HOST_ON) return false;
-    if (id == PIP_BTN_PWR) host_send(HOST_NEXT, 0, 0), rm_flash("дальше");
-    else rm.key = true, rm.key_at = lv_tick_get(), rm.scrolling = false;
-    return true;
-}
-
-void phone_remote_button_up(int id) /* the bottom key let go: quick, the slide before; held, the scrolling ends */
-{
-    if (id != PIP_BTN_BOOT || !rm.key || !rm.scr) return;
-    bool tap = !rm.scrolling && lv_tick_elaps(rm.key_at) < RM_HOLD_MS;
-    rm.key = rm.scrolling = false;
-    rm_pad(rm.down ? RM_POINTER : RM_IDLE);
-    if (tap) host_send(HOST_PREV, 0, 0), rm_flash("назад");
 }
 
 /* ================= Bluetooth: who is connected and how, a reconnect, forgetting everyone ================= */

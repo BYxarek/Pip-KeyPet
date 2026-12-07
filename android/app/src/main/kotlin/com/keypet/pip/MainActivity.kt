@@ -229,6 +229,10 @@ class MainActivity : ComponentActivity() {
             "clearBattery" -> if (state.linked) service?.send("bat clear")
             "loadDiagnostics" -> if (state.linked) service?.loadDiagnostics()
             "loadHistory" -> if (state.linked) service?.loadHistory()
+            "openGame" -> if (state.linked && !state.savingSettings) {
+                val id = payload.optString("id")
+                if (id == "fruit" || id == "wheel") service?.send("open " + id)
+            }
             "diagnostic" -> if (state.linked && !state.savingSettings) diagnosticCommand(payload.optString("command"), state)?.let { service?.send(it) }
             "display", "power", "eco", "feature", "privacy", "badge", "link" -> if (state.linked && service != null && !state.savingSettings)
                 savePanelSetting(service, action, payload)

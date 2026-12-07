@@ -1,12 +1,13 @@
 import {useEffect, useState, useSyncExternalStore} from 'react';
-import {Avatar} from '@astryxdesign/core/Avatar';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {Grid} from '@astryxdesign/core/Grid';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {HStack, VStack} from '@astryxdesign/core/Layout';
-import {Frame, Metrics, Navigation, Section} from './ui.jsx';
+import {Frame, Metrics, Navigation, Section, Surface, Wordmark} from './ui.jsx';
 import {Install} from './install.jsx';
+import {Games} from './games.jsx';
+import {Guide, guideTitle} from './guide.jsx';
 import {mount} from './mount.jsx';
 import {FEATS, startPanel} from './panel-runtime.js';
 import {fields, progress, boardVersion, FirmwareProgress, WireSelector, WireSlider, WireSwitch, WireText} from './wire.jsx';
@@ -17,7 +18,7 @@ import {VersionButton} from './version-button.jsx';
 import {version} from './package.json';
 import {releaseApi, ReleasePicker} from './releases.jsx';
 
-const pages = [['settings', 'Настройки'], ['flash', 'Прошивка']];
+const pages = [['overview', 'Брелок'], ['settings', 'Настройки'], ['flash', 'Прошивка'], ['games', 'Игры'], ['guide', guideTitle]];
 let panel;
 const timeout = [[15,'15 секунд'], [30,'30 секунд'], [60,'1 минута'], [120,'2 минуты'], [300,'5 минут'], [0,'Никогда']];
 
@@ -31,13 +32,11 @@ function Note({id, children}) {
 
 function Device() {
   return <Grid columns={{minWidth: 340, max: 2}} gap={4}>
-    <Card variant="orange" padding={5}><VStack gap={4}>
-      <HStack gap={4} wrap="wrap" vAlign="center">
-        <Avatar src="./icons/pip-192.png" name="Пип" size={96}/>
-        <VStack gap={1}><Heading level={1} type="display-2">Мой Пип</Heading>
-          <Text id="state" aria-live="polite" type="supporting">Не подключён</Text>
-        </VStack>
-      </HStack>
+    <Card variant="yellow" padding={5}><VStack gap={5}>
+      <VStack gap={1}>
+        <Heading level={2}>Состояние брелока</Heading>
+        <Text id="state" aria-live="polite" type="supporting">Не подключён</Text>
+      </VStack>
       <Metrics items={[[ 'Настроение', '—', 'mood'], ['Батарея', '—', 'bat'], ['Прошивка', '—', 'ver']]}/>
     </VStack></Card>
     <Section title="Подключение">
@@ -187,7 +186,8 @@ function Developer() {
 }
 
 function Site() {
-  const [page, setPage] = useState('settings');
+  const [page, setPage] = useState('overview');
+  const installed = useSyncExternalStore(boardVersion.subscribe, () => boardVersion.value);
   const [debugEnabled, enableDebug] = useState(false);
   useEffect(() => {
     if (page !== 'dev') return;
@@ -195,13 +195,27 @@ function Site() {
     document.getElementById('pip-page-dev').focus();
   }, [page]);
   const openDebug = () => { enableDebug(true); setPage('dev'); };
-  const closeDebug = () => { enableDebug(false); setPage('settings'); };
-  return <><Install/><section data-panel hidden><Frame>
-    <Device/>
-    <section id="nobrowser" hidden><Text type="supporting">Для прямого USB-подключения используйте Chrome или Edge на компьютере. На iPhone и iPad используйте USB-шлюз.</Text></section>
+  const closeDebug = () => { enableDebug(false); setPage('overview'); };
+  return <Surface><Install/><section data-panel hidden><Frame>
+    <header><VStack gap={3}>
+      <Wordmark/>
+      <Heading level={1} type="display-2">Мой Пип</Heading>
+    </VStack></header>
     <Navigation label="Панель Пипа" pages={debugEnabled ? [...pages, ['dev', 'Диагностика']] : pages} value={page} onChange={setPage}/>
+    <section id="pip-page-overview" role="tabpanel" aria-label="Брелок" hidden={page !== 'overview'}>
+      <VStack gap={4}>
+        <Device/>
+        <section id="nobrowser" hidden><Text type="supporting">Для прямого USB-подключения используйте Chrome или Edge на компьютере. На iPhone и iPad используйте USB-шлюз.</Text></section>
+      </VStack>
+    </section>
     <section id="pip-page-settings" role="tabpanel" aria-label="Настройки" hidden={page !== 'settings'}><Settings/></section>
     <section id="pip-page-flash" role="tabpanel" aria-label="Прошивка" hidden={page !== 'flash'}><Flash active={page === 'flash'}/></section>
+    <section id="pip-page-games" role="tabpanel" aria-label="Игры" hidden={page !== 'games'}>
+      {page === 'games' && <Games connected={Boolean(installed)} onLaunch={id => panel.openGame(id)}/>}
+    </section>
+    <section id="pip-page-guide" role="tabpanel" aria-label={guideTitle} hidden={page !== 'guide'}>
+      {page === 'guide' && <Guide/>}
+    </section>
     <section id="pip-page-dev" tabIndex={-1} role="tabpanel" aria-label="Диагностика" hidden={page !== 'dev'}>
       <VStack gap={4}>
         <Button label="Закрыть диагностику" onClick={closeDebug}/>
@@ -211,7 +225,7 @@ function Site() {
       </VStack>
     </section>
     <VersionButton label={'Версия сайта ' + version} onUnlock={openDebug}/>
-  </Frame></section><Confirmation/></>;
+  </Frame></section><Confirmation/></Surface>;
 }
 
 mount(<Site/>);

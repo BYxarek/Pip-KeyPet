@@ -8,9 +8,9 @@ from PIL import Image
 sim = sys.argv[1] if len(sys.argv) > 1 else "build/pipsim"
 tmp = tempfile.mkdtemp()
 
-def run(events, secs=1.5, name="x"):
+def run(events, secs=1.5, name="x", fps=30):
     path = os.path.join(tmp, name + ".png")
-    out = subprocess.run([sim, "--out", path, "--secs", str(secs), "--events", events],
+    out = subprocess.run([sim, "--out", path, "--secs", str(secs), "--fps", str(fps), "--events", events],
                          check=True, capture_output=True, text=True).stdout
     status = dict(re.findall(r"(\w+)=(\S*)", out.splitlines()[-1]))
     # brightness = the strongest channel, so tinted eyes (red rage, green envy) still count as eyes
@@ -281,9 +281,9 @@ _, st = run("0.1:H1 0.5:P 1.2:d233,233 1.25:u", 1.8)
 ok &= check("Приборка list menu: tap the middle row -> clock", st["screen"] == "clock", st)
 _, st = run("0.1:H1 0.5:P 1.2:d233,300 1.25:m233,260 1.3:m233,244 1.6:u 2.2:d233,233 2.25:u", 2.8)
 ok &= check("list menu: drag up a row, hold, let go, tap the middle -> care", st["screen"] == "care", st)
-_, st = run("0.1:H3 0.2:P 0.5:d233,330 0.53:m233,280 0.56:m233,230 0.59:m233,180 0.6:u 2.2:P", 2.6)
-ok &= check("list menu: a flick coasts several rows and lands on one", st["screen"] not in ("menu", "clock", "care", "qr"), st)
-app_ids = ["bt", "clock", "care", "qr", "noise", "badge", "games", "xo", "eight", "coin", "dice", "maze", "timer", "stopwatch", "torch", "ball", "style", "notify", "music", "camera", "remote"]
+_, st = run("0.1:H3 0.2:P 0.5:d233,330 0.53:m233,280 0.56:m233,230 0.59:m233,180 0.6:u 2.2:P 2.7:P", 3.2)
+ok &= check("list menu: a flick coasts to Games, then opens the first game", st["screen"] == "ball", st)
+app_ids = ["bt", "clock", "care", "qr", "badge", "games", "xo", "eight", "coin", "dice", "maze", "fruit", "wheel", "timer", "stopwatch", "ball", "style", "notify", "music", "camera", "recorder"]
 # the maze: the physics on its own (perfect mazes, a steered ball gets out, nothing shakes it through a wall), then the app
 r = subprocess.run([os.path.join(os.path.dirname(sim), "maze_test")], capture_output=True, text=True)
 ok &= check("maze: perfect mazes, a steered ball gets out, never through a wall (maze_test)", r.returncode == 0, r.stderr.strip())
@@ -358,50 +358,41 @@ _, st = run("0.1:H3 0.2:L2 0.4:ocamera 0.8:P", 4.2)
 ok &= check("phone: camera, top button, 3 s countdown -> one shot", st["shots"] == "1" and st["screen"] == "camera", st)
 _, st = run("0.1:H3 0.2:L2 0.4:ocamera 0.8:P 1.5:B", 4.2)
 ok &= check("phone: camera, bottom button cancels the countdown", st["shots"] == "0", st)
-# the slide remote: a computer pairs like the phone does, the buttons turn slides, a held finger aims the pointer
-_, st = run("0.1:H1 0.3:oremote", 0.8)
-ok &= check("remote without a computer: shows how to pair, the computer gets nothing", st["screen"] == "remote" and st["host"] == "off", st)
-_, st = run("0.1:H1 0.3:oremote 0.6:P", 1.0)
-ok &= check("remote without a computer: a button goes back to the menu, nothing is sent", st["screen"] == "menu" and st["clicks"] == "0", st)
+# The retired apps cannot be opened, including through the debug command.
+for app in ("noise", "torch", "remote"):
+    _, st = run(f"0.1:H1 0.3:o{app}", 0.8)
+    ok &= check(f"menu: {app} is gone", st["screen"] == "pip", st)
 _, st = run("0.1:H3 0.2:X1", 0.6)
-ok &= check("remote: a computer asks to pair -> the code on top", st["screen"] == "pair" and st["host"] == "pairing", st)
+ok &= check("computer: pairing asks for confirmation", st["screen"] == "pair" and st["host"] == "pairing", st)
 _, st = run("0.1:H3 0.2:X1 0.5:P", 0.9)
-ok &= check("remote: top button confirms the code -> the computer is on", st["host"] == "on" and st["screen"] == "pip", st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.6:P 0.9:P 1.2:B", 1.6)
-ok &= check("remote: top button twice -> Page Down twice, bottom -> Page Up, no clicks, stays in the app",
-            (st["nexts"], st["prevs"], st["clicks"], st["screen"]) == ("2", "1", "0", "remote"), st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.5:B1.2 0.6:g20,0,0 1.6:g0,0,0", 2.0)
-ok &= check("remote: bottom held, Pip raised -> the page scrolls down, no Page Up", int(st["scroll"]) >= 5 and st["prevs"] == "0", st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.5:B1.2 0.6:g-20,0,0 1.6:g0,0,0", 2.0)
-ok &= check("remote: bottom held, Pip lowered -> the page scrolls up", int(st["scroll"]) <= -5 and st["prevs"] == "0", st)
-_, st = run("0:a0,0,1 0.1:H1 0.1:X2 0.3:oremote 0.5:B1.2 0.6:g20,0,0 1.6:g0,0,0", 2.0)
-ok &= check("remote: flat in the palm, bottom held, top edge raised -> scrolls down too", int(st["scroll"]) >= 5, st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.5:B1.2", 2.0)
-ok &= check("remote: bottom held still -> nothing at all (no Page Up, no scroll)", (st["prevs"], st["scroll"]) == ("0", "0"), st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.5:B0.15 0.55:g20,0,0 0.9:g0,0,0", 1.2)
-ok &= check("remote: a quick press while the hand moves is still Page Up, not a scroll", (st["prevs"], st["scroll"]) == ("1", "0"), st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.5:d233,233 0.6:g0,-30,0 1.6:g0,0,0 1.9:u", 2.2)
-ok &= check("remote: finger held, turn right -> the pointer goes right, no click", int(st["mx"]) > 300 and abs(int(st["my"])) < 20 and st["clicks"] == "0", st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.5:d233,233 0.6:g20,0,0 1.6:g0,0,0 1.9:u", 2.2)
-ok &= check("remote: finger held, tip up -> the pointer goes up", int(st["my"]) < -200 and abs(int(st["mx"])) < 20, st)
-_, st = run("0:a0,0,1 0.1:H1 0.1:X2 0.3:oremote 0.5:d233,233 0.6:g0,0,-30 1.6:g0,0,0 1.9:u", 2.2)
-ok &= check("remote: flat in the palm, turned right about the vertical (z) -> the pointer goes right too", int(st["mx"]) > 300 and abs(int(st["my"])) < 20, st)
-_, st = run("0:a0,0,1 0.1:H1 0.1:X2 0.3:oremote 0.5:d233,233 0.6:g20,0,0 1.6:g0,0,0 1.9:u", 2.2)
-ok &= check("remote: flat in the palm, top edge tipped up -> the pointer goes up", int(st["my"]) < -200 and abs(int(st["mx"])) < 20, st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.4:g5,-4,3 2.4:d233,233 2.5:g5,-4,3 3.5:u", 3.8)
-ok &= check("remote: the gyroscope's steady drift is learnt while no finger is down", abs(int(st["mx"])) < 40 and abs(int(st["my"])) < 40, st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.6:g0,-30,0 1.6:g0,0,0", 1.9)
-ok &= check("remote: no finger, no pointer (the hand can wave freely)", st["mx"] == "0" and st["my"] == "0", st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.6:d233,233 0.7:u", 1.0)
-ok &= check("remote: a short tap clicks", st["clicks"] == "1", st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.6:d233,233 0.65:u 0.75:d233,233 0.8:u", 1.2)
-ok &= check("remote: a double tap is a double click, no drag", (st["clicks"], st["drags"]) == ("2", "0"), st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.6:d233,233 0.65:u 0.75:d233,233 1.1:g0,-30,0 1.8:g0,0,0", 2.0)
-ok &= check("remote: tap, then hold and turn -> a drag: the button held while the pointer moves", (st["clicks"], st["drags"], st["held"]) == ("0", "1", "1") and int(st["mx"]) > 150, st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.6:d233,233 0.65:u 0.75:d233,233 1.1:g0,-30,0 1.8:g0,0,0 1.9:u", 2.2)
-ok &= check("remote: the finger lifted ends the drag (the button let go)", (st["drags"], st["held"]) == ("1", "0"), st)
-_, st = run("0.1:H1 0.1:X2 0.3:oremote 0.6:d233,150 0.65:m233,250 0.7:m233,350 0.75:u", 1.4)
-ok &= check("remote: swipe down keeps the app open", st["screen"] == "remote", st)
+ok &= check("computer: top button confirms pairing", st["host"] == "on" and st["screen"] == "pip", st)
+
+# Both input paths animate each game. Returning to the games during a spin cancels the timer.
+for app in ("fruit", "wheel"):
+    opened = f"0.1:H1 0.3:o{app}"
+    idle, _ = run(opened, 0.9)
+    for name, action in (("tap", "0.5:d233,233 0.6:u"), ("shake", "0.5:S 0.8:S")):
+        moving, st = run(opened + " " + action, 0.95)
+        settled, end = run(opened + " " + action, 4)
+        arena = (95, 116, 372, 350)
+        ok &= check(f"{app}: {name} starts and settles a spin", st["screen"] == end["screen"] == app and
+                    moving.crop(arena).tobytes() != idle.crop(arena).tobytes() and
+                    moving.tobytes() != settled.tobytes(), (st, end))
+        if app == "wheel":
+            winner = settled.getpixel((233, 151))
+            hub = settled.getpixel((233, 250))
+            ok &= check(f"wheel: {name} stops on the color shown in the hub", abs(winner - hub) < 8, (winner, hub))
+    _, st = run(opened + " 0.5:d233,233 0.6:u 0.9:B", 3)
+    ok &= check(f"{app}: back during a spin returns to the games", st["screen"] == "menu", st)
+# With the simulator’s fixed seed at 20 fps, the seventh spin lands three lemons.
+jackpot = "0.1:H1 0.3:ofruit" + "".join(f" {t:.2f}:d233,233 {t + .1:.2f}:u" for t in (0.5 + 3.5 * i for i in range(7)))
+celebration, _ = run(jackpot, 24.05, fps=20)
+finished, _ = run(jackpot, 25.2, fps=20)
+symbols = [finished.crop((x - 30, 199, x + 30, 259)).tobytes() for x in (138, 232, 326)]
+confetti = (65, 122, 401, 170)
+ok &= check("fruit: three matching symbols trigger temporary confetti",
+            len(set(symbols)) == 1 and celebration.crop(confetti).tobytes() != finished.crop(confetti).tobytes(), "")
+
 # the music app on a computer: the same gestures as media keys; with the phone here too a tap picks which one
 _, st = run("0.1:H1 0.1:X2 0.3:omusic 0.6:P", 1.0)
 ok &= check("music on a computer: top button -> play/pause media key", st["media"] == "play_pause" and st["screen"] == "music", st)
@@ -421,10 +412,6 @@ for t in range(4):
     img, st = run(f"0.1:H{t} 0.1:X2 0.3:omusic", 0.8, "th")
     lit = sum(1 for y in range(0, 466, 6) for x in range(0, 466, 6) if abs(img.getpixel((x, y)) - img.getpixel((233, 8))) > 40)
     ok &= check(f"theme {t}: music on a computer draws", st["screen"] == "music" and lit > 20, (st["screen"], lit))
-for t in range(4):
-    img, st = run(f"0.1:H{t} 0.1:X2 0.3:oremote", 0.8, "th")
-    lit = sum(1 for y in range(0, 466, 6) for x in range(0, 466, 6) if abs(img.getpixel((x, y)) - img.getpixel((233, 8))) > 40)
-    ok &= check(f"theme {t}: the remote draws its pad with a computer on", st["screen"] == "remote" and lit > 20, (st["screen"], lit))
 for t in (0, 2):
     bad = []
     for a in ("notify", "music", "camera"):

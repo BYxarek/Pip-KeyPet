@@ -1,6 +1,5 @@
 import {useEffect, useState} from 'react';
 import {AlertDialog} from '@astryxdesign/core/AlertDialog';
-import {Avatar} from '@astryxdesign/core/Avatar';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {Grid} from '@astryxdesign/core/Grid';
@@ -11,18 +10,20 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Slider} from '@astryxdesign/core/Slider';
 import {Switch} from '@astryxdesign/core/Switch';
+import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Spinner} from '@astryxdesign/core/Spinner';
 import {Theme} from '@astryxdesign/core/theme';
 import {themes, defaultThemeSlug} from './astryx-themes.js';
 import {TextInput} from '@astryxdesign/core/TextInput';
-import {Frame, Metrics, Navigation, Section} from './ui.jsx';
+import {Frame, Metrics, Navigation, Section, Surface, Wordmark} from './ui.jsx';
 import {NativeDiagnostics} from './mobile-diagnostics.jsx';
+import {Games} from './games.jsx';
+import {Guide, guideTitle} from './guide.jsx';
 import {mount} from './mount.jsx';
 import {VersionButton} from './version-button.jsx';
 import {ReleasePicker} from './releases.jsx';
-import pipIcon from '../docs/icons/pip-192.png';
 
-const pages = [['device','Брелок'],['profile','Профиль'],['phone','Телефон'],['service','Сервис']];
+const pages = [['device','Брелок'],['profile','Профиль'],['phone','Телефон'],['service','Сервис'], ['games','Игры'],['guide','Справка']];
 const sleep = [[15,'15 секунд'],[30,'30 секунд'],[60,'1 минута'],[120,'2 минуты'],[300,'5 минут'],[0,'Никогда']];
 const features = [[0,'Реакция на тряску'],[1,'Реакция на дыхание'],[2,'Сон экраном вниз'],
   [3,'Звук'],[4,'Зарядка кормит Пипа'],[6,'Реакция на громкие звуки']];
@@ -38,7 +39,15 @@ function Choice({label, options, value, onChange}) {
 function Device({state}) {
   const telemetry = state.telemetry;
   const charge = telemetry?.bat >= 0 ? telemetry.bat + '%' + (telemetry.ch ? ' · заряжается' : '') : '—';
-  return <Section title="Состояние брелока" description={state.connection} variant="muted">
+  const connection = state.connection || (state.linked ? 'Подключён по Bluetooth' : 'Брелок не подключён');
+  return <Card variant="yellow" padding={4}><VStack gap={4}>
+    <VStack gap={2}>
+      <Heading level={2} type="display-2">Мой Пип</Heading>
+      <HStack gap={2} vAlign="center">
+        <StatusDot variant={state.linked ? 'success' : 'neutral'} label={state.linked ? 'Онлайн' : 'Офлайн'}/>
+        <Text type="supporting">{connection}</Text>
+      </HStack>
+    </VStack>
     <Metrics items={[[ 'Заряд', charge],['Настроение',telemetry?.m || '—'],['Прошивка',state.config?.ver || '—']]}/>
     {state.paired
       ? <Button label="Отключить" isDisabled={state.progress != null && state.progress !== 100} onClick={act('disconnect')}/>
@@ -46,7 +55,7 @@ function Device({state}) {
         {state.devices?.map(address => <Button key={address} label={'Pip · ' + address.slice(-8)}
           onClick={act('connect', {address})}/>)}
       </>}
-  </Section>;
+  </VStack></Card>;
 }
 
 function Display({config}) {
@@ -198,7 +207,7 @@ function DebugMenu({state, onClose}) {
 
 function Mobile() {
   const [state, setState] = useState({});
-  const [page, setPage] = useState(() => sessionStorage.getItem('pip-page') ?? 'device');
+  const [page, setPage] = useState(() => pages.some(([id]) => id === sessionStorage.getItem('pip-page')) ? sessionStorage.getItem('pip-page') : 'device');
   const [debugEnabled, enableDebug] = useState(false);
   const openDebug = () => { enableDebug(true); setPage('dev'); };
   const closeDebug = () => {
@@ -219,7 +228,7 @@ function Mobile() {
   if (!window.PipNative) return <Frame><Section title="Обновите Android System WebView"
     description="Пип использует встроенный WebView для отображения панели."/></Frame>;
   const busy = Boolean(state.savingSettings);
-  return <Theme theme={themes[defaultThemeSlug]} mode={state.appTheme ?? 'system'}><Frame width="52rem">
+  return <Theme theme={themes[defaultThemeSlug]} mode={state.appTheme ?? 'system'}><Surface><Frame width="44rem">
     {state.camera ? <Section title="Камера" description={state.camera.status}>
       <HStack gap={2} wrap="wrap">
         <Button label="Назад" onClick={act('closeCamera')}/>
@@ -227,19 +236,14 @@ function Mobile() {
         <Button label="Снять" variant="primary" isDisabled={!state.camera.canCapture} onClick={act('capture')}/>
       </HStack>
     </Section> : <>
-      <Card variant="orange"><HStack gap={3} vAlign="center">
-        <Avatar src={pipIcon} name="Пип" size={60}/>
-        <VStack gap={0.5}><Heading level={1}>Мой Пип</Heading>
-          <Text type="supporting">{state.linked ? 'Bluetooth подключён' : 'Bluetooth не подключён'}</Text>
-        </VStack>
-      </HStack></Card>
-      <Navigation label="Панель Пипа" pages={debugEnabled ? [...pages, ['dev', 'Диагностика']] : pages} value={page} onChange={value => {
+      <header><Wordmark/></header>
+      <Navigation drawerOnly label="Панель Пипа" pages={debugEnabled ? [...pages, ['dev', 'Диагностика']] : pages} value={page} onChange={value => {
         if (value !== 'dev') sessionStorage.setItem('pip-page', value);
         setPage(value);
       }}/>
       {state.message && <Text aria-live="polite">{state.message}</Text>}
       {busy && <Spinner size="lg" label="Пип применяет настройки…"/>}
-      <section id="pip-page-device" role="tabpanel" aria-label="Брелок" hidden={page !== 'device'} inert={busy}><VStack gap={4}>
+      <section id="pip-page-device" aria-label="Брелок" hidden={page !== 'device'} inert={busy}><VStack gap={4}>
         <Device state={state}/>
         <Section title="Оформление приложения">
           <SegmentedControl label="Цветовая тема" layout="fill" value={state.appTheme ?? 'system'}
@@ -252,15 +256,22 @@ function Mobile() {
         {config && <><Power config={config}/><Display key={JSON.stringify([config.bright, config.theme])}
           config={config}/><Reactions config={config}/></>}
       </VStack></section>
-      <section id="pip-page-profile" role="tabpanel" aria-label="Профиль" hidden={page !== 'profile'} inert={busy}><Profile config={config}/></section>
-      <section id="pip-page-phone" role="tabpanel" aria-label="Телефон" hidden={page !== 'phone'} inert={busy}><Phone state={state}/></section>
-      <section id="pip-page-service" role="tabpanel" aria-label="Сервис" hidden={page !== 'service'} inert={busy}><Service state={state} active={page === 'service'}/></section>
-      {debugEnabled && <section id="pip-page-dev" tabIndex={-1} role="tabpanel" aria-label="Диагностика" hidden={page !== 'dev'} inert={busy}>
+      <section id="pip-page-profile" aria-label="Профиль" hidden={page !== 'profile'} inert={busy}><Profile config={config}/></section>
+      <section id="pip-page-phone" aria-label="Телефон" hidden={page !== 'phone'} inert={busy}><Phone state={state}/></section>
+      <section id="pip-page-service" aria-label="Сервис" hidden={page !== 'service'} inert={busy}><Service state={state} active={page === 'service'}/></section>
+      <section id="pip-page-games" aria-label="Игры" hidden={page !== 'games'}>
+        {page === 'games' && <Games connected={state.linked} disabled={busy || state.progress != null}
+          onLaunch={id => send('openGame', {id})}/>}
+      </section>
+      <section id="pip-page-guide" aria-label={guideTitle} hidden={page !== 'guide'}>
+        {page === 'guide' && <Guide/>}
+      </section>
+      {debugEnabled && <section id="pip-page-dev" tabIndex={-1} aria-label="Диагностика" hidden={page !== 'dev'} inert={busy}>
         {page === 'dev' && <DebugMenu state={state} onClose={closeDebug}/>}
       </section>}
       {state.appVersion && <VersionButton label={'Версия приложения ' + state.appVersion} onUnlock={openDebug}/>}
     </>}
-  </Frame></Theme>;
+  </Frame></Surface></Theme>;
 }
 
 mount(<Mobile/>, false);

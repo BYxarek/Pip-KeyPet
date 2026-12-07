@@ -31,7 +31,7 @@ from zipfile import BadZipFile, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 RELEASE_REPO = "BYxarek/Pip-KeyPet"
-USB_ASSETS = {"keypet-c-usb.zip", "keypet-rust-usb.zip"}
+USB_ASSETS = {"keypet-c-usb.zip"}
 USB_PARTS = (
     (0, "bootloader/bootloader.bin", 0x8000),
     (0x8000, "partition_table/partition-table.bin", 0x1000),
@@ -49,7 +49,7 @@ def github_bytes(url, maximum):
 
 def github_firmware(tag, name):
     if not isinstance(tag, str) or not isinstance(name, str):
-        raise ValueError("Выберите архив C или Rust из релиза Pip")
+        raise ValueError("Выберите USB-архив C-прошивки из релиза Pip")
     return cached_github_firmware(tag, name)
 
 
@@ -58,7 +58,7 @@ def cached_github_firmware(tag, name):
     if (len(tag) > 64 or
             not re.fullmatch(r"v?[0-9]+(?:[.][0-9]+){1,2}(?:-[a-zA-Z0-9.]+)?", tag)
             or name not in USB_ASSETS):
-        raise ValueError("Выберите архив C или Rust из релиза Pip")
+        raise ValueError("Выберите USB-архив C-прошивки из релиза Pip")
     release = json.loads(github_bytes(f"https://api.github.com/repos/{RELEASE_REPO}/releases/tags/{tag}", 512 * 1024))
     asset = next((item for item in release["assets"] if item["name"] == name and item["state"] == "uploaded"), None)
     if release.get("draft") or asset is None or not 0 < asset["size"] <= 5 * 1024 * 1024:

@@ -408,5 +408,5 @@ async function flashRelease(selected) {
     $('flash').disabled = false;
   }
 }
-return {refreshDiagnostics, flashRelease};
+return {refreshDiagnostics, flashRelease, openGame: id => send('open ' + id)};
 }

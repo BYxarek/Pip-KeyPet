@@ -87,9 +87,3 @@ void phone_bt_close(void);
 void phone_set_privacy(int mode);
 int phone_privacy(void);
 void phone_on_privacy(void (*cb)(int mode)); /* the host keeps the choice */
-void phone_remote_open(lv_obj_t *scr);
-void phone_remote_close(void);
-bool phone_remote_button(int id);
-void phone_remote_button_up(int id); /* the bottom key let go: a short press turns back, a long one was scrolling */
-void phone_remote_imu(float ax, float ay, float az, float dt);   /* g: which way is up, for the pointer */
-void phone_remote_gyro(float gx, float gy, float gz, float dt); /* deg/s, device axes (see imu.h) */

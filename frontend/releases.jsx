@@ -9,12 +9,12 @@ export const releaseApi = 'https://api.github.com/repos/BYxarek/Pip-KeyPet/relea
 const tagPattern = /^v?[0-9]+(?:\.[0-9]+){1,2}(?:-[a-zA-Z0-9.]+)?$/;
 const apkPattern = /^Pip-Android-(\d+\.\d+(?:\.\d+)?(?:-rc\.\d+)?)\.apk$/;
 const firmwareNames = {
-  usb: ['keypet-c-usb.zip', 'keypet-rust-usb.zip'],
-  ota: ['keypet-c.bin', 'keypet-rust.bin', 'keypet.bin'],
+  usb: ['keypet-c-usb.zip'],
+  ota: ['keypet-c.bin', 'keypet.bin'],
 };
 
 function numbers(version) {
-  const match = version?.match(/^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-rc\.(\d+))?(?:-rust(?:\.\d+)?)?$/);
+  const match = version?.match(/^v?(\d+)\.(\d+)(?:\.(\d+))?(?:-rc\.(\d+))?$/);
   return match && [+match[1], +match[2], +(match[3] ?? 0), +(match[4] ?? Infinity)];
 }
 
@@ -32,13 +32,12 @@ export function releaseAssets(releases, type) {
     return (release.assets ?? []).flatMap(asset => {
       const match = typeof asset.name === 'string' ? asset.name.match(apkPattern) : null;
       if (asset.state !== 'uploaded' || (type === 'app' ? !match : !firmwareNames[type].includes(asset.name))) return [];
-      const rust = asset.name.includes('-rust');
       return [{
         id: tag + '/' + asset.name, tag, asset: asset.name, prerelease: release.prerelease,
         url: repo + '/releases/download/' + tag + '/' + asset.name,
-        label: (match ? match[1] + ' · ' + tag : tag + (rust ? ' · Rust' : ' · C')) +
+        label: (match ? match[1] + ' · ' + tag : tag) +
           (release.prerelease ? ' · пререлиз' : ''),
-        version: match ? match[1] : tag, rust, notes: release.body || '',
+        version: match ? match[1] : tag, notes: release.body || '',
       }];
     });
   }).sort((a, b) => (compare(b.version, a.version) ?? 0));
@@ -47,12 +46,10 @@ export function releaseAssets(releases, type) {
 export function ReleasePicker({releases, type, installed, onInstall, disabled, download, installLabel}) {
   const [picked, setPicked] = useState('');
   const assets = releaseAssets(releases, type);
-  const preferred = type === 'app' ? assets[0] :
-    assets.find(asset => asset.rust === Boolean(installed?.includes('-rust'))) ?? assets[0];
-  const selected = assets.find(asset => asset.id === picked) ?? preferred;
+  const selected = assets.find(asset => asset.id === picked) ?? assets[0];
   if (!selected) return releases ? <Text type="supporting">Подходящих файлов в релизах GitHub нет.</Text> : null;
   const order = compare(selected.version, installed);
-  const current = installed && order === 0 && (type === 'app' || selected.rust === installed.includes('-rust'));
+  const current = installed && order === 0;
   return <>
     <Selector label={type === 'app' ? 'Версия приложения из GitHub' : 'Прошивка из GitHub'}
       width="100%" value={selected.id} options={assets.map(asset => ({value: asset.id, label: asset.label}))}
