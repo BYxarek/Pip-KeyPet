@@ -305,7 +305,8 @@ class PipService : Service() {
                     sync?.cancel()
                     if (session === current) {
                         session = null
-                        mutable.update { it.copy(linked = false, phoneReady = false, updateReady = false, config = null, telemetry = null) }
+                        mutable.update { it.copy(linked = false, phoneReady = false, updateReady = false, config = null,
+                            telemetry = null, tune = null, moods = emptyList(), knobs = emptyList(), history = emptyList()) }
                         PipRecorder.active?.stopSelf()
                         PhoneCompanion.listener?.resetLink()
                         configReply?.cancel()

@@ -18,6 +18,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {Frame, Metrics, Navigation, Section} from './ui.jsx';
 import {NativeDiagnostics} from './mobile-diagnostics.jsx';
 import {mount} from './mount.jsx';
+import {VersionButton} from './version-button.jsx';
 import pipIcon from '../docs/icons/pip-192.png';
 
 const pages = [['device','Брелок'],['profile','Профиль'],['phone','Телефон'],['service','Сервис']];
@@ -156,27 +157,41 @@ function Service({state}) {
       {state.progress != null && <ProgressBar label="Запись прошивки" value={state.progress} width="100%"/>}
     </Section>
     <Push state={state}/>
+    {confirm && <AlertDialog isOpen onOpenChange={open => { if (!open) setConfirm(null); }}
+      title="Обновить Пипа?" description="Оставьте брелок рядом и обеспечьте питание на время записи."
+      cancelLabel="Отмена" actionLabel="Выбрать файл" actionVariant="primary"
+      onAction={() => { send('firmware'); setConfirm(null); }}/>}
+  </VStack>;
+}
+
+function DebugMenu({state, onClose}) {
+  const [confirm, setConfirm] = useState(false);
+  return <VStack gap={4}>
+    <Button label="Закрыть диагностику" onClick={onClose}/>
     <Section title="Журнал батареи">
       <HStack gap={2} wrap="wrap">
         <Button label="Прочитать журнал" onClick={act('loadBattery')} isDisabled={!state.linked}/>
         {state.hasCsv && <Button label="Сохранить CSV" variant="primary" onClick={act('exportCsv')}/>}
-        <Button label="Очистить" variant="ghost" onClick={() => setConfirm('clearBattery')} isDisabled={!state.linked}/>
+        <Button label="Очистить" variant="ghost" onClick={() => setConfirm(true)} isDisabled={!state.linked}/>
       </HStack>
     </Section>
     <NativeDiagnostics state={state} send={send}/>
-    {confirm && <AlertDialog isOpen onOpenChange={open => { if (!open) setConfirm(null); }}
-      title={confirm === 'firmware' ? 'Обновить Пипа?' : 'Очистить журнал батареи?'}
-      description={confirm === 'firmware' ? 'Оставьте брелок рядом и обеспечьте питание на время записи.' :
-        'Записи о заряде будут удалены из памяти брелока.'}
-      cancelLabel="Отмена" actionLabel={confirm === 'firmware' ? 'Выбрать файл' : 'Очистить'}
-      actionVariant={confirm === 'firmware' ? 'primary' : 'destructive'}
-      onAction={() => { send(confirm); setConfirm(null); }}/>}
+    {confirm && <AlertDialog isOpen onOpenChange={open => { if (!open) setConfirm(false); }}
+      title="Очистить журнал батареи?" description="Записи о заряде будут удалены из памяти брелока."
+      cancelLabel="Отмена" actionLabel="Очистить" actionVariant="destructive"
+      onAction={() => { send('clearBattery'); setConfirm(false); }}/>}
   </VStack>;
 }
 
 function Mobile() {
   const [state, setState] = useState({});
   const [page, setPage] = useState(() => sessionStorage.getItem('pip-page') ?? 'device');
+  const [debugEnabled, enableDebug] = useState(false);
+  const openDebug = () => { enableDebug(true); setPage('dev'); };
+  const closeDebug = () => {
+    enableDebug(false);
+    setPage(sessionStorage.getItem('pip-page') ?? 'service');
+  };
   useEffect(() => {
     const native = window.PipNative;
     if (!native) return;
@@ -184,6 +199,9 @@ function Mobile() {
     send('ready');
     return () => { native.onmessage = null; };
   }, []);
+  useEffect(() => {
+    if (page === 'dev' && !state.camera) document.getElementById('pip-page-dev')?.focus();
+  }, [page, Boolean(state.camera)]);
   const config = state.config;
   if (!window.PipNative) return <Frame><Section title="Обновите Android System WebView"
     description="Пип использует встроенный WebView для отображения панели."/></Frame>;
@@ -202,8 +220,8 @@ function Mobile() {
           <Text type="supporting">{state.linked ? 'Bluetooth подключён' : 'Bluetooth не подключён'}</Text>
         </VStack>
       </HStack></Card>
-      <Navigation label="Панель Пипа" pages={pages} value={page} onChange={value => {
-        sessionStorage.setItem('pip-page', value);
+      <Navigation label="Панель Пипа" pages={debugEnabled ? [...pages, ['dev', 'Диагностика']] : pages} value={page} onChange={value => {
+        if (value !== 'dev') sessionStorage.setItem('pip-page', value);
         setPage(value);
       }}/>
       {state.message && <Text aria-live="polite">{state.message}</Text>}
@@ -224,6 +242,10 @@ function Mobile() {
       <section id="pip-page-profile" role="tabpanel" aria-label="Профиль" hidden={page !== 'profile'} inert={busy}><Profile config={config}/></section>
       <section id="pip-page-phone" role="tabpanel" aria-label="Телефон" hidden={page !== 'phone'} inert={busy}><Phone state={state}/></section>
       <section id="pip-page-service" role="tabpanel" aria-label="Сервис" hidden={page !== 'service'} inert={busy}><Service state={state}/></section>
+      {debugEnabled && <section id="pip-page-dev" tabIndex={-1} role="tabpanel" aria-label="Диагностика" hidden={page !== 'dev'} inert={busy}>
+        {page === 'dev' && <DebugMenu state={state} onClose={closeDebug}/>}
+      </section>}
+      {state.appVersion && <VersionButton label={'Версия приложения ' + state.appVersion} onUnlock={openDebug}/>}
     </>}
   </Frame></Theme>;
 }

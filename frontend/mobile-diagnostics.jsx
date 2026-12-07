@@ -7,6 +7,7 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Metrics, Section} from './ui.jsx';
 import {ControlButtons, TuningGroup} from './controls.jsx';
+import {EmotionPicker} from './emotion-picker.jsx';
 import './telemetry.css';
 
 const needs = ['Еда','Энергия','Веселье','Внимание','Прогулка'];
@@ -58,7 +59,7 @@ function History({history}) {
 }
 
 export function NativeDiagnostics({state, send}) {
-  const [visible, setVisible] = useState(false);
+  useEffect(() => { if (state.linked) send('loadDiagnostics'); }, [state.linked, send]);
   const [mode, setMode] = useState('pin');
   const [seconds, setSeconds] = useState('3');
   const [selected, setSelected] = useState([]);
@@ -80,12 +81,10 @@ export function NativeDiagnostics({state, send}) {
     <HStack gap={2} wrap="wrap">
       <Button label="Каркас глаз" isDisabled={!state.linked} onClick={() => command('dev 1')}/>
       <Button label="Убрать каркас" isDisabled={!state.linked} onClick={() => command('dev 0')}/>
-      <Button label={visible ? 'Свернуть' : 'Подробнее'} isDisabled={!state.linked} onClick={() => {
-        setVisible(!visible);
-        if (!visible) send('loadDiagnostics');
-      }}/>
+      <Button label="Обновить данные диагностики" isDisabled={!state.linked} onClick={() => send('loadDiagnostics')}/>
     </HStack>
-    {visible && state.linked && <>
+    {!state.linked && <Text type="supporting">Подключите Пипа на вкладке «Брелок».</Text>}
+    {state.linked && <>
       {telemetry && <><Metrics items={[
         ['Экран', telemetry.scr], ['Шаги', telemetry.st], ['Кадр', (telemetry.fms ?? '—') + ' мс'],
         ['Микрофон', (telemetry.db ?? '—') + ' дБ'], ['Настроение', telemetry.m], ['Реакция', telemetry.r || '—'],
@@ -96,7 +95,8 @@ export function NativeDiagnostics({state, send}) {
       <Button label="Загрузить историю" onClick={() => send('loadHistory')}/>
       {!!state.history?.length && <History history={state.history}/>}
       <Heading level={3}>Эмоции</Heading>
-      <Selector label="Действие при выборе эмоции" value={mode} onChange={setMode}
+      <EmotionPicker moods={state.moods} send={command}/>
+      <Selector label="Действие при выборе эмоции из списка" presentation="bottom-sheet" value={mode} onChange={setMode}
         options={modes.map(([value, label]) => ({value, label}))} width="100%"/>
       <Button label="Автоматический режим" onClick={() => command('auto')}/>
       <ControlButtons items={state.moods?.map(([id, label]) => ({
@@ -122,7 +122,7 @@ export function NativeDiagnostics({state, send}) {
           action: () => command('feat ' + i + ' ' + (enabled ? 0 : 1))};
       })}/>}
       <ControlButtons items={actions.map(([id, label]) => ({label, action: () => command(id)}))}/>
-      <Selector label="Открыть на Пипе" value="" placeholder="Выберите приложение" width="100%" onChange={value => command('open ' + value)}
+      <Selector label="Открыть на Пипе" presentation="bottom-sheet" value="" placeholder="Выберите приложение" width="100%" onChange={value => command('open ' + value)}
         options={apps.map(([value, label]) => ({value, label}))}/>
       <Button label={tuning ? 'Свернуть регулировки' : 'Регулировки'} onClick={() => setTuning(!tuning)}/>
       {tuning && <TuningGroup items={[...sliders, ...rules, ...knobs.map(([name, value, min, max]) =>

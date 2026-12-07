@@ -31,6 +31,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
+    private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).versionName }
     private var requestedAction: String? = null
     private var showCamera by mutableStateOf(false)
     private var lens by mutableIntStateOf(CameraSelector.LENS_FACING_BACK)
@@ -111,6 +112,7 @@ class MainActivity : ComponentActivity() {
                 put("config", state.config)
                 put("savingSettings", state.savingSettings)
                 put("appTheme", appTheme)
+                put("appVersion", appVersion)
                 put("recorder", recorder)
                 put("telemetry", state.telemetry)
                 put("tune", state.tune)
