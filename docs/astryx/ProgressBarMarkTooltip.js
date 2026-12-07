@@ -1,1 +1,1 @@
-import{n as e}from"./rolldown-runtime.js";import{F as t,I as n,vi as r}from"./pwa.js";function i({content:e,children:n}){return(0,a.jsx)(t,{content:e,placement:`above`,focusTrigger:`always`,children:n})}var a;e((()=>{n(),a=r()}))();export{i as default};
+import{An as e,bn as t,f as n,p as r}from"./index.js";function i({content:e,children:t}){return(0,a.jsx)(n,{content:e,placement:`above`,focusTrigger:`always`,children:t})}var a;e((()=>{r(),a=t()}))();export{i as default};
