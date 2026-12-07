@@ -38,8 +38,8 @@ android {
     applicationId = "com.keypet.pip"
     minSdk = 31
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.1-rc.2"
+    versionCode = 4
+    versionName = "1.1-rc.3"
   }
 
   buildTypes {

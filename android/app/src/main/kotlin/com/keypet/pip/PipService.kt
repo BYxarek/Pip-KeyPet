@@ -14,8 +14,11 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import android.net.Uri
 import android.os.IBinder
 import java.nio.ByteBuffer
@@ -67,6 +70,12 @@ internal fun packet(op: Int, vararg values: Int): ByteArray =
         values.forEach { putInt(it) }
     }.array()
 
+internal fun phoneClockPacket(now: Long, zone: TimeZone): ByteArray {
+    val offsetMinutes = zone.getOffset(now) / 60_000
+    return packet(7, (now / 1000).toInt()) +
+        byteArrayOf(offsetMinutes.toByte(), (offsetMinutes shr 8).toByte())
+}
+
 internal class PanelLines(private val receive: (String) -> Unit) {
     private val buffer = java.io.ByteArrayOutputStream()
     private var overflow = false
@@ -116,12 +125,33 @@ class PipService : Service() {
     private var configReply: CompletableDeferred<JSONObject>? = null
     private var upgrading = false
     private val commands = Mutex()
+    private val clockChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val link = session ?: return
+            if (!mutable.value.phoneReady || upgrading) return
+            scope.launch {
+                try {
+                    sendClock(link)
+                } catch (_: TimeoutCancellationException) {
+                    // The GATT session closes itself on timeout and sends the clock again on reconnect.
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (session === link) report("Не удалось обновить часы Пипа")
+                }
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         active = this
+        ContextCompat.registerReceiver(this, clockChanges, IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Связь с Пипом", NotificationManager.IMPORTANCE_LOW)
         )
@@ -156,6 +186,7 @@ class PipService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(clockChanges)
         PipRecorder.active?.stopSelf()
         scope.cancel()
         session?.let { runCatching { it.close() } }
@@ -282,8 +313,8 @@ class PipService : Service() {
                                 }
                             }
                             link.enablePhone()
-                            mutable.update { it.copy(phoneReady = true, message = null) }
                             sendClock(link)
+                            mutable.update { it.copy(phoneReady = true, message = null) }
                             PhoneCompanion.listener?.sync()
                         } catch (e: TimeoutCancellationException) {
                             mutable.update { it.copy(message = "Сопряжение не завершилось") }
@@ -441,9 +472,7 @@ class PipService : Service() {
     private fun json(body: String): JSONObject? = runCatching { JSONObject(body) }.getOrNull()
 
     private suspend fun sendClock(link: PipGatt) {
-        val now = System.currentTimeMillis()
-        val zone = TimeZone.getDefault().getOffset(now) / 60_000
-        link.sendPhone(packet(7, (now / 1000).toInt()) + byteArrayOf(zone.toByte(), (zone shr 8).toByte()))
+        link.sendPhone(phoneClockPacket(System.currentTimeMillis(), TimeZone.getDefault()))
     }
 
     internal fun relay(make: (Int) -> ByteArray) {

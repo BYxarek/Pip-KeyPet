@@ -40,6 +40,14 @@ class PipProtocolTest {
         }
     }
 
+    @Test fun phoneClockUsesUtcSecondsAndTheOffsetAtThatInstant() {
+        val zone = java.util.TimeZone.getTimeZone("America/St_Johns")
+        val winter = 1_767_225_600L
+        val summer = 1_782_864_000L
+        assertArrayEquals(packet(7, winter.toInt()) + byteArrayOf(46, -1), phoneClockPacket(winter * 1000, zone))
+        assertArrayEquals(packet(7, summer.toInt()) + byteArrayOf(106, -1), phoneClockPacket(summer * 1000, zone))
+    }
+
     @Test fun validatesProfileLimitsInUtf8() {
         assertNull(fieldsError(listOf("Пип"), listOf(6)))
         assertNotNull(fieldsError(listOf("Пип"), listOf(5)))
