@@ -1004,6 +1004,15 @@ static struct {
 
 static const int cam_delays[3] = {0, 3, 10};
 
+int phone_camera_preset(void) { return cam.delay | ((int)cam.front << 2); }
+void phone_camera_restore(int preset)
+{
+    if (preset >= 0 && preset < 7 && (preset & 3) < 3) {
+        cam.delay = preset & 3;
+        cam.front = (preset & 4) != 0;
+    }
+}
+
 static void cam_chips(void)
 {
     for (int i = 0; i < 3; i++) {

@@ -67,51 +67,17 @@ static void pet_load(void)
 
 /* the style picked in the Style app, kept across restarts */
 #define DEV_MODE 0 /* temporary, for the making-of video: the developer overlay over Pip from boot (debug page: dev 0/1) */
-static int theme_saved = -1;
-static void theme_load(void)
-{
-    nvs_handle_t h;
-    int8_t v;
-    if (nvs_open("keypet", NVS_READONLY, &h) != ESP_OK) return;
-    if (nvs_get_i8(h, "theme", &v) == ESP_OK && v >= 0 && v < TH_COUNT && !themes[v].hidden) theme_select(v), theme_saved = v;
-    nvs_close(h);
-}
+/* A single record keeps the panel settings consistent across a power loss. */
+typedef struct {
+    int32_t power;
+    uint8_t features, brightness, eco, theme, privacy, timer, camera;
+    uint8_t reserved;
+} settings_t;
 
-/* what notifications may show (phone.h PHONE_PRIV_*): kept in NVS when it changes, read back at boot */
-static atomic_int privacy_pending = -1;
-static void privacy_save(int mode) { atomic_store(&privacy_pending, mode); }
-
-static void privacy_keep(void)
-{
-    int mode = atomic_exchange(&privacy_pending, -1);
-    if (mode < 0) return;
-    nvs_handle_t h;
-    esp_err_t err = nvs_open("keypet", NVS_READWRITE, &h);
-    if (err == ESP_OK) {
-        err = nvs_set_i8(h, "privacy", (int8_t)mode);
-        if (err == ESP_OK) err = nvs_commit(h);
-        nvs_close(h);
-    }
-    if (err != ESP_OK) {
-        int empty = -1;
-        atomic_compare_exchange_strong(&privacy_pending, &empty, mode);
-    }
-}
-
-static void privacy_load(void)
-{
-    nvs_handle_t h;
-    int8_t v;
-    if (nvs_open("keypet", NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_i8(h, "privacy", &v) == ESP_OK) phone_set_privacy(v);
-        nvs_close(h);
-    }
-    phone_on_privacy(privacy_save);
-}
-
-/* The owner's settings and profile (the badge, the QR links), kept in NVS: what the panel changes */
-static atomic_int bright = 80; /* the panel's full brightness, % */
-static atomic_bool bright_changed; /* the panel task applies it */
+static SemaphoreHandle_t settings_mutex;
+static settings_t settings_saved;
+static atomic_int bright = 80;
+static atomic_bool bright_changed;
 int settings_brightness(void) { return bright; }
 void settings_bright(int pct)
 {
@@ -119,47 +85,79 @@ void settings_bright(int pct)
     bright_changed = true;
 }
 
-void settings_save(void)
+static settings_t settings_snapshot(void)
+{
+    settings_t s = {
+        .power = pip_power_after(), .brightness = bright, .eco = pip_eco_on(),
+        .theme = theme_index(), .privacy = phone_privacy(),
+        .timer = apps_timer_minutes(), .camera = phone_camera_preset(),
+    };
+    for (int f = 0; f < PIP_F_COUNT && f < 8; f++) s.features |= (uint8_t)(pip_feature_on(f) << f);
+    return s;
+}
+
+static bool storage_write(const char *key, const void *value, size_t size)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("keypet", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, key, value, size);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err != ESP_OK) ESP_LOGW(TAG, "save %s: %s", key, esp_err_to_name(err));
+    return err == ESP_OK;
+}
+
+bool settings_save(void)
+{
+    xSemaphoreTake(settings_mutex, portMAX_DELAY);
+    ui_lock();
+    settings_t s = settings_snapshot();
+    ui_unlock();
+    bool ok = !memcmp(&s, &settings_saved, sizeof s) || storage_write("settings_v1", &s, sizeof s);
+    if (ok) settings_saved = s;
+    xSemaphoreGive(settings_mutex);
+    return ok;
+}
+
+bool settings_tuning_save(void)
 {
     ui_lock();
-    uint8_t feat = 0;
-    for (int f = 0; f < PIP_F_COUNT && f < 8; f++) feat |= (uint8_t)(pip_feature_on(f) << f);
-    int16_t power = pip_power_after();
-    uint8_t brightness = bright, eco = pip_eco_on();
+    pet_tune_t s = pet_tune;
     ui_unlock();
-    nvs_handle_t h;
-    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_i16(h, "power", power);
-    nvs_set_u8(h, "feat", feat);
-    nvs_set_u8(h, "bright", brightness);
-    nvs_set_u8(h, "eco", eco);
-    nvs_commit(h);
-    nvs_close(h);
+    return storage_write("tuning_v1", &s, sizeof s);
 }
 
 bool settings_profile_save(const profile_t *snapshot)
 {
-    nvs_handle_t h;
-    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return false;
-    esp_err_t err = nvs_set_blob(h, "profile", snapshot, sizeof *snapshot);
-    if (err == ESP_OK) err = nvs_commit(h);
-    nvs_close(h);
-    return err == ESP_OK;
+    return storage_write("profile", snapshot, sizeof *snapshot);
 }
 
 static void settings_load(void)
 {
+    settings_t s = settings_snapshot();
     nvs_handle_t h;
     if (nvs_open("keypet", NVS_READONLY, &h) == ESP_OK) {
-        int16_t power;
-        uint8_t feat, b, eco;
+        size_t n = sizeof s;
+        if (nvs_get_blob(h, "settings_v1", &s, &n) != ESP_OK || n != sizeof s) {
+            /* Keep values written by firmware that stored each preference separately. */
+            s = settings_snapshot();
+            int16_t power;
+            int8_t v;
+            if (nvs_get_i16(h, "power", &power) == ESP_OK) s.power = power;
+            nvs_get_u8(h, "feat", &s.features);
+            nvs_get_u8(h, "bright", &s.brightness);
+            nvs_get_u8(h, "eco", &s.eco);
+            if (nvs_get_i8(h, "theme", &v) == ESP_OK) s.theme = v;
+            if (nvs_get_i8(h, "privacy", &v) == ESP_OK) s.privacy = v;
+        }
+        pet_tune_t tuning;
+        n = sizeof tuning;
+        if (nvs_get_blob(h, "tuning_v1", &tuning, &n) == ESP_OK && n == sizeof tuning)
+            pet_tune = tuning;
         profile_t saved_profile;
-        size_t n = sizeof saved_profile;
-        if (nvs_get_i16(h, "power", &power) == ESP_OK) pip_power(power);
-        if (nvs_get_u8(h, "feat", &feat) == ESP_OK)
-            for (int f = 0; f < PIP_F_COUNT && f < 8; f++) pip_feature(f, feat >> f & 1);
-        if (nvs_get_u8(h, "bright", &b) == ESP_OK) bright = b < 10 ? 10 : b > 100 ? 100 : b;
-        if (nvs_get_u8(h, "eco", &eco) == ESP_OK) pip_eco(eco);
+        n = sizeof saved_profile;
         if (nvs_get_blob(h, "profile", &saved_profile, &n) == ESP_OK && n == sizeof saved_profile) {
             saved_profile.first[sizeof saved_profile.first - 1] = 0;
             saved_profile.last[sizeof saved_profile.last - 1] = 0;
@@ -174,15 +172,16 @@ static void settings_load(void)
         }
         nvs_close(h);
     }
-}
 
-static void theme_keep(int v)
-{
-    if (v == theme_saved) return;
-    nvs_handle_t h;
-    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_i8(h, "theme", (int8_t)v) == ESP_OK && nvs_commit(h) == ESP_OK) theme_saved = v;
-    nvs_close(h);
+    if (s.theme < TH_COUNT && !themes[s.theme].hidden) theme_select(s.theme);
+    pip_power(s.power);
+    for (int f = 0; f < PIP_F_COUNT && f < 8; f++) pip_feature(f, (s.features >> f) & 1);
+    settings_bright(s.brightness);
+    pip_eco(s.eco != 0);
+    phone_set_privacy(s.privacy);
+    apps_timer_preset(s.timer);
+    phone_camera_restore(s.camera);
+    settings_saved = settings_snapshot();
 }
 
 static void pet_save(const pet_t *state)
@@ -508,7 +507,6 @@ static void sensors_task(void *arg)
         if (!boot_prev && boot) shell_button_up(PIP_BTN_BOOT);
         if (pwr) shell_button(PIP_BTN_PWR);
         if (battery) shell_battery(bat.pct, bat.charging);
-        int theme = theme_index();
         const char *screen = shell_where();
         pip_info_t in;
         pip_get_info(&in);
@@ -526,8 +524,12 @@ static void sensors_task(void *arg)
             wake_audio();
         }
         if (save) pet_save(&snapshot);
-        theme_keep(theme);
-        privacy_keep();
+        /* Local controls can move continuously (the timer arc). Coalesce their writes. */
+        static int64_t last_settings;
+        if (now - last_settings >= 500000) {
+            last_settings = now;
+            settings_save();
+        }
         if (now - last_batlog >= 60000000) {
             batlog_put((int)(lit_us * 100 / (now - last_batlog)), eco);
             last_batlog = now;
@@ -1070,6 +1072,8 @@ void app_main(void)
         ESP_ERROR_CHECK(nvs_flash_init());
     }
 
+    settings_mutex = xSemaphoreCreateMutex();
+    configASSERT(settings_mutex);
     face_done = xSemaphoreCreateBinary();
     /* on the core LVGL is not pinned to; same priority so it gets the CPU as soon as a band is ready */
     xTaskCreatePinnedToCore(face_worker_task, "face", 6144, NULL, 6, &face_worker, 1);
@@ -1082,10 +1086,8 @@ void app_main(void)
 
     ui_lock();
     lv_rand_set_seed(esp_random());
-    theme_load(); /* before the UI is built in it */
-    privacy_load();
-    settings_load();
-    settings_bright(bright);
+    voice_init(AUDIO_RATE);
+    settings_load(); /* apply sound, theme and the other preferences before drawing or playing anything */
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_RENDER_START, NULL);
@@ -1100,7 +1102,6 @@ void app_main(void)
     ui_unlock();
     xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, &lvgl_handle, 0); /* core 0; the face worker has core 1 */
 
-    voice_init(AUDIO_RATE);
     batlog_mutex = xSemaphoreCreateMutex();
     configASSERT(batlog_mutex);
     voice_on_sound(wake_audio);

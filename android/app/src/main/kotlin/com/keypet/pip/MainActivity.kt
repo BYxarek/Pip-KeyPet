@@ -12,7 +12,6 @@ import androidx.compose.ui.graphics.Color
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -87,26 +85,15 @@ class MainActivity : ComponentActivity() {
             val state by PipService.state.collectAsStateWithLifecycle()
             val recorder by PipRecorder.status.collectAsStateWithLifecycle()
             val dark = appTheme == "dark" || (appTheme == "system" && androidx.compose.foundation.isSystemInDarkTheme())
-            val panel = remember { AstryxPanel(this, ::dispatch) }
             val stableData = remember(state.moods, state.knobs, state.history) {
                 Triple(JSONArray(state.moods.map { JSONArray(listOf(it.first, it.second)) }),
                     JSONArray(state.knobs.map { JSONArray(it) }), JSONArray(state.history))
-            }
-            DisposableEffect(panel) { onDispose { panel.destroy() } }
-            BackHandler(enabled = showCamera) { closeCamera() }
-            Column(Modifier.fillMaxSize().background(if (dark) Color(0xFF171717) else Color.White).safeDrawingPadding()) {
-                if (showCamera) PipCamera(Modifier.fillMaxWidth().weight(1.6f), lens, { lens = it }) { controls ->
-                    cameraControls = controls
-                    val next = JSONObject().put("status", controls.status)
-                        .put("canFlip", controls.canFlip).put("canCapture", controls.canCapture)
-                    if (cameraStatus?.toString() != next.toString()) cameraStatus = next
-                }
-                AndroidView(factory = { panel.view }, modifier = Modifier.fillMaxWidth().weight(1f))
             }
             val snapshot = JSONObject().apply {
                 put("connection", state.connection)
                 put("devices", JSONArray(state.devices))
                 put("paired", state.pairedAddress != null)
+                put("device", state.pairedAddress)
                 put("scanning", state.scanning)
                 put("linked", state.linked)
                 put("phoneReady", state.phoneReady)
@@ -134,7 +121,15 @@ class MainActivity : ComponentActivity() {
                 put("pushFeedback", pushFeedback)
                 put("camera", if (showCamera) cameraStatus ?: JSONObject() else JSONObject.NULL)
             }
-            SideEffect { panel.render(snapshot) }
+            Column(Modifier.fillMaxSize().background(if (dark) Color(0xFF171311) else Color(0xFFF9F5EC)).safeDrawingPadding()) {
+                if (showCamera) PipCamera(Modifier.fillMaxWidth().weight(1.6f), lens, { lens = it }) { controls ->
+                    cameraControls = controls
+                    val next = JSONObject().put("status", controls.status)
+                        .put("canFlip", controls.canFlip).put("canCapture", controls.canCapture)
+                    if (cameraStatus?.toString() != next.toString()) cameraStatus = next
+                }
+                RustPanel(snapshot, dark, ::dispatch, Modifier.fillMaxWidth().weight(1f))
+            }
         }
         if (PipService.savedAddress(this) != null && PipService.active == null && hasBluetooth()) startLink(null)
     }

@@ -330,6 +330,7 @@ static void command(debug_line_t *input)
     if (!strcmp(c, "config")) { config(); return; }
     if (!strcmp(c, "pm")) { esp_pm_dump_locks(stdout); return; } /* who keeps the chip awake */
     if (!strcmp(c, "bat")) { if (n > 1 && !strcmp(arg[1], "clear") && !batlog_clear()) put("@E battery-clear\n"); else batlog_dump(put); return; }
+    bool tuning_changed = false;
     ui_lock();
     if (!strcmp(c, "mood") && n > 1) pip_set_mood((int)a1);
     else if (!strcmp(c, "auto")) pip_auto(true), demo_s = 0;
@@ -339,9 +340,25 @@ static void command(debug_line_t *input)
         if (a1 >= 0 && a1 < 5) *v[(int)a1] = clamp01(a2);
     } else if (!strcmp(c, "day") && n > 1) p->day_mood = a1 < -1 ? -1 : a1 > 1 ? 1 : a1;
     else if (!strcmp(c, "annoy") && n > 1) p->annoy = a1 < 0 ? 0 : a1;
-    else if (!strcmp(c, "urge") && n > 2 && a1 >= 0 && a1 < PET_URGES) pet_tune.urges[(int)a1].line = a2 < 0.01f ? 0.01f : a2;
-    else if (!strcmp(c, "pool") && n > 3) pet_tune.great = a1, pet_tune.good = a2, pet_tune.meh = strtof(arg[3], NULL);
-    else if (!strcmp(c, "set") && n > 2 && pet_knob(arg[1])) *pet_knob(arg[1]) = a2;
+    else if (!strcmp(c, "urge") && n > 2 && a1 >= 0 && a1 < PET_URGES && a2 >= .01f && a2 <= 1) {
+        pet_tune.urges[(int)a1].line = a2;
+        tuning_changed = true;
+    } else if (!strcmp(c, "pool") && n > 3) {
+        float meh = strtof(arg[3], NULL);
+        if (a1 >= -1 && a1 <= 1 && a2 >= -1 && a2 <= a1 && meh >= -1 && meh <= a2) {
+            pet_tune.great = a1, pet_tune.good = a2, pet_tune.meh = meh;
+            tuning_changed = true;
+        }
+    } else if (!strcmp(c, "set") && n > 2) {
+        for (int i = 0; i < pet_knob_count; i++) {
+            const pet_knob_t *k = &pet_knobs[i];
+            if (!strcmp(k->name, arg[1]) && a2 >= k->min && a2 <= k->max) {
+                *k->v = a2;
+                tuning_changed = true;
+                break;
+            }
+        }
+    }
     else if (!strcmp(c, "rare")) pet_rare_now(p, n > 1 ? pip_find_mood(arg[1]) : -1);
     else if (!strcmp(c, "game") && n > 1 && a1 >= 0 && a1 <= 2) pip_game((int)a1);
     else if (!strcmp(c, "feat") && n > 2) pip_feature((int)a1, a2 != 0);
@@ -349,7 +366,7 @@ static void command(debug_line_t *input)
     else if (!strcmp(c, "eco") && n > 1) pip_eco(a1 != 0);              /* energy saving */
     else if (!strcmp(c, "bright") && n > 1) settings_bright((int)a1); /* % */
     else if (!strcmp(c, "privacy") && n > 1) phone_set_privacy((int)a1);
-    else if (!strcmp(c, "theme") && n > 1) shell_set_theme((int)a1);                   /* kept by main.c theme_keep */
+    else if (!strcmp(c, "theme") && n > 1) shell_set_theme((int)a1);
     else if (!strcmp(c, "demo")) {
         demo_s = (int)a1, demo_n = 0, demo_k = 0, demo_next = 0;
         for (int i = 2; i < n && demo_n < PIP_MOOD_COUNT; i++) demo_list[demo_n++] = atoi(arg[i]);
@@ -367,9 +384,11 @@ static void command(debug_line_t *input)
     else if (!strcmp(c, "sleep")) pet_event(p, PET_SLEEP);
     else if (!strcmp(c, "wake")) pet_event(p, PET_WAKE);
     ui_unlock();
-    if ((!strcmp(c, "feat") && n > 2) ||
-        (n > 1 && (!strcmp(c, "power") || !strcmp(c, "eco") || !strcmp(c, "bright"))))
-        settings_save();
+    if (((!strcmp(c, "feat") && n > 2) ||
+        (n > 1 && (!strcmp(c, "power") || !strcmp(c, "eco") || !strcmp(c, "bright") ||
+                  !strcmp(c, "theme") || !strcmp(c, "privacy")))) && !settings_save())
+        put("@E settings-storage\n");
+    if (tuning_changed && !settings_tuning_save()) put("@E tuning-storage\n");
     if (!strcmp(c, "urge") || !strcmp(c, "pool") || !strcmp(c, "set")) tune();
 }
 

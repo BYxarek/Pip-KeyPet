@@ -1,45 +1,84 @@
+import javax.inject.Inject
+import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
-import org.gradle.api.tasks.Exec
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
 
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
 }
 
-abstract class BuildAstryx : Exec() {
+abstract class BuildRustPanel @Inject constructor(private val commands: ExecOperations) : DefaultTask() {
+  @get:Internal
+  abstract val sources: DirectoryProperty
+
+  @get:InputFiles
+  @get:PathSensitive(PathSensitivity.RELATIVE)
+  abstract val rustInputs: ConfigurableFileCollection
+
+  @get:Internal
+  abstract val ndk: DirectoryProperty
+
   @get:OutputDirectory
-  abstract val outputDirectory: DirectoryProperty
+  abstract val libraries: DirectoryProperty
+
+  @get:Internal
+  abstract val cargoTarget: DirectoryProperty
+
+  @TaskAction
+  fun build() {
+    val os = System.getProperty("os.name").lowercase()
+    val host = when {
+      os.startsWith("windows") -> "windows-x86_64"
+      os.startsWith("mac") -> "darwin-x86_64"
+      else -> "linux-x86_64"
+    }
+    val clang = ndk.file("toolchains/llvm/prebuilt/$host/bin/clang" + if (os.startsWith("windows")) ".exe" else "").get().asFile
+    val targets = mapOf(
+      "arm64-v8a" to ("aarch64-linux-android" to "aarch64-linux-android"),
+      "armeabi-v7a" to ("armv7-linux-androideabi" to "armv7a-linux-androideabi"),
+      "x86_64" to ("x86_64-linux-android" to "x86_64-linux-android"),
+      "x86" to ("i686-linux-android" to "i686-linux-android"),
+    )
+    for ((abi, targetPair) in targets) {
+      val (rust, platform) = targetPair
+      val prefix = "CARGO_TARGET_" + rust.uppercase().replace('-', '_')
+      commands.exec {
+        workingDir(sources.get().asFile)
+        commandLine("cargo", "build", "--locked", "--release", "--target", rust,
+          "--target-dir", cargoTarget.get().asFile.absolutePath)
+        environment(prefix + "_LINKER", clang.absolutePath)
+        environment(prefix + "_RUSTFLAGS", "-Clink-arg=--target=${platform}31")
+      }
+      val out = libraries.file("$abi/libpip_panel.so").get().asFile
+      out.parentFile.mkdirs()
+      cargoTarget.file("$rust/release/libpip_panel.so").get().asFile.copyTo(out, overwrite = true)
+    }
+  }
 }
 
-val astryxFrontend = rootProject.layout.projectDirectory.dir("../frontend")
-val npm = if (System.getProperty("os.name").startsWith("Windows")) "npm.cmd" else "npm"
-val astryxOutput = layout.buildDirectory.dir("astryx")
-val installAstryx by tasks.registering(Exec::class) {
-  workingDir(astryxFrontend)
-  commandLine(npm, "ci")
-  inputs.files(astryxFrontend.file("package.json"), astryxFrontend.file("package-lock.json"))
-  outputs.file(astryxFrontend.file("node_modules/.package-lock.json"))
-}
-val buildAstryx by tasks.registering(BuildAstryx::class) {
-  dependsOn(installAstryx)
-  workingDir(astryxFrontend)
-  commandLine(npm, "run", "build:android")
-  inputs.files(fileTree(astryxFrontend) {
-    include("*.jsx", "*.js", "*.mjs", "*.css", "mobile.html", "package.json", "package-lock.json", "mood-faces/*.webp")
-  }, rootProject.file("../docs/icons/pip-192.png"))
-  outputDirectory.set(astryxOutput)
+abstract class CollectMoodAssets : Sync() {
+  @get:OutputDirectory
+  abstract val assetsDirectory: DirectoryProperty
 }
 
 android {
   namespace = "com.keypet.pip"
   compileSdk = 36
+  ndkVersion = "29.0.14206865"
   defaultConfig {
     applicationId = "com.keypet.pip"
     minSdk = 31
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.1-rc.6"
+    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    versionCode = 8
+    versionName = "1.1-rc.7"
   }
 
   buildTypes {
@@ -65,8 +104,23 @@ android {
   }
 }
 
+val rustPanel by tasks.registering(BuildRustPanel::class) {
+  sources.set(rootProject.layout.projectDirectory.dir("native-ui"))
+  rustInputs.from(sources.asFileTree.matching { include("src/**", "Cargo.toml", "Cargo.lock") })
+  ndk.set(androidComponents.sdkComponents.ndkDirectory)
+  libraries.set(layout.buildDirectory.dir("generated/pip-jni"))
+  cargoTarget.set(layout.buildDirectory.dir("cargo"))
+}
+
+val moodAssets by tasks.registering(CollectMoodAssets::class) {
+  from(rootProject.file("../frontend/mood-faces")) { into("mood-faces") }
+  assetsDirectory.set(layout.buildDirectory.dir("generated/pip-assets"))
+  into(assetsDirectory)
+}
+
 androidComponents.onVariants { variant ->
-  variant.sources.assets?.addGeneratedSourceDirectory(buildAstryx, BuildAstryx::outputDirectory)
+  variant.sources.jniLibs?.addGeneratedSourceDirectory(rustPanel, BuildRustPanel::libraries)
+  variant.sources.assets?.addGeneratedSourceDirectory(moodAssets, CollectMoodAssets::assetsDirectory)
 }
 
 kotlin {
@@ -106,7 +160,6 @@ dependencies {
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.test.espresso.core)
 
-  implementation("androidx.webkit:webkit:1.14.0")
   implementation("com.google.firebase:firebase-messaging:25.1.3")
   implementation("androidx.camera:camera-camera2:1.7.0")
   implementation("androidx.camera:camera-lifecycle:1.7.0")

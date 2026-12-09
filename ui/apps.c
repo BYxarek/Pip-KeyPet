@@ -222,6 +222,14 @@ static struct {
     lv_obj_t *grid, *head, *sub, *go, *pause, *foot;
     th_cell_t tc[70 + 147 + 60 + 2]; /* "MM" while setting, "MM:SS" while counting, the ring, the knob */
 } tm_ = {.minutes = 5};
+int apps_timer_minutes(void) { return tm_.minutes; }
+void apps_timer_preset(int minutes)
+{
+    if (minutes >= 1 && minutes <= 60) {
+        tm_.minutes = minutes;
+        tm_.left_ms = (uint32_t)minutes * 60000;
+    }
+}
 #define TM_MM 0
 #define TM_MMSS 70
 #define TM_RING (70 + 147)

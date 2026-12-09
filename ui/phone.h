@@ -53,6 +53,8 @@ bool phone_music_button(int id);
 void phone_camera_open(lv_obj_t *scr);
 void phone_camera_close(void);
 bool phone_camera_button(int id);
+int phone_camera_preset(void);  /* delay index in bits 0..1, front lens in bit 2 */
+void phone_camera_restore(int preset);
 
 /* ---------- a computer: Pip as a slide clicker and a pointer ----------
    The firmware is a BLE mouse to it (a second HID service; no keyboard, or an iPhone would hide its own): next slide =

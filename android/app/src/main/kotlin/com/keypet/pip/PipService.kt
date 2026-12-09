@@ -364,6 +364,8 @@ class PipService : Service() {
         }
     }
 
+    private var settingsError: String? = null
+
     internal fun save(commandsToSend: List<String>, verify: (JSONObject) -> Boolean) {
         if (upgrading || mutable.value.savingSettings) return
         val link = session ?: return
@@ -372,8 +374,10 @@ class PipService : Service() {
             try {
                 commands.withLock {
                     check(session === link && !upgrading) { "Связь с Пипом изменилась" }
+                    settingsError = null
                     commandsToSend.forEach { link.sendPanel(it) }
                     val snapshot = readConfig(link)
+                    check(settingsError == null) { "Пип не сохранил настройки: $settingsError" }
                     check(verify(snapshot)) { "Пип вернул другие значения. Повторите изменение." }
                 }
                 report("Сохранено в Пипе")
@@ -382,6 +386,7 @@ class PipService : Service() {
                 report(if (e is TimeoutCancellationException) "Пип не подтвердил настройки вовремя"
                     else e.message ?: "Пип не подтвердил настройки")
             } finally {
+                settingsError = null
                 mutable.update { it.copy(savingSettings = false) }
             }
         }
@@ -432,7 +437,11 @@ class PipService : Service() {
             }
             "@S" -> json(body)?.let { data -> mutable.update { it.copy(telemetry = data) } }
             "@T" -> json(body)?.let { data -> mutable.update { it.copy(tune = data) } }
-            "@E" -> { configReply?.completeExceptionally(IllegalStateException(body)); report("Пип отклонил команду: $body") }
+            "@E" -> {
+                if (mutable.value.savingSettings) settingsError = body
+                else configReply?.completeExceptionally(IllegalStateException(body))
+                report("Пип отклонил команду: $body")
+            }
             "@N" -> mutable.update { it.copy(moods = body.split(',').mapIndexed { index, name -> index to name }) }
             "@K" -> {
                 val row = body.split(' ')

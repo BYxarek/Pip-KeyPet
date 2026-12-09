@@ -17,7 +17,8 @@ bool batlog_clear(void);
 void debug_usb_init(void);
 void debug_start(void);
 bool settings_profile_save(const profile_t *snapshot);
-void settings_save(void);       /* power, features, brightness, privacy into NVS */
+bool settings_save(void);
+bool settings_tuning_save(void);
 void settings_bright(int pct);  /* the panel's full brightness, 10..100 */
 int settings_brightness(void);
 #define DEBUG_LINE_CAP 280

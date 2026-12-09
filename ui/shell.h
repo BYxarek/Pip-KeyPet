@@ -16,6 +16,8 @@ enum { MENU_HONEYCOMB, MENU_CAROUSEL, MENU_LIST };
 void shell_set_menu_style(int style);                   /* honeycomb, the first carousel, or a vertical list */
 void shell_set_theme(int theme);                        /* TH_* from theme.h: restyles the menu and the apps */
 int shell_menu_style(void);
+int apps_timer_minutes(void);
+void apps_timer_preset(int minutes);
 bool shell_open(const char *id);                        /* jump straight into an app */
 
 /* ---------- for the apps ---------- */

@@ -239,6 +239,7 @@ bool pip_eco_on(void) { return s.eco; }
 bool pip_mic_wanted(void) { return HEARS(PIP_F_BLOW) || HEARS(PIP_F_NOISE); }
 void pip_feature(int f, bool on)
 {
+    if (f < 0 || f >= PIP_F_COUNT) return;
     s.feat_off = on ? s.feat_off & ~(1u << f) : s.feat_off | 1u << f;
     if (f == PIP_F_VOICE) voice_set_enabled(on);
 }

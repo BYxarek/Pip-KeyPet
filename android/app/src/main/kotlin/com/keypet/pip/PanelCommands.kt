@@ -26,7 +26,7 @@ internal fun savePanelSetting(service: PipService, action: String, data: JSONObj
             val on = data.optBoolean("value")
             if (index !in setOf(0, 1, 2, 3, 4, 6)) return
             service.save(listOf("feat $index " + if (on) 1 else 0)) {
-                (it.optJSONArray("feat")?.opt(index).toString() in setOf("true", "1")) == on
+                it.optJSONArray("feat")?.opt(index).toString() in (if (on) setOf("true", "1") else setOf("false", "0"))
             }
         }
         "privacy" -> {
