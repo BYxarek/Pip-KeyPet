@@ -659,12 +659,13 @@ static void meter_set(meter_t *m, float v)
 {
     bool low = v < 0.25f;
     uint32_t c = low ? (th == &themes[TH_APPLE] ? 0xFF4245 : th->accent) : m->color;
+    int points = (int)lroundf(v * 100);
     if (m->bar) {
-        lv_bar_set_value(m->bar, (int32_t)(v * 100), LV_ANIM_OFF);
+        lv_bar_set_value(m->bar, points, LV_ANIM_OFF);
         lv_obj_set_style_bg_color(m->bar, lv_color_hex(c), LV_PART_INDICATOR);
     }
     for (int i = 0; i < m->n; i++) recolor(m->cells[i], i < (int)roundf(v * m->n) ? c : th->faint);
-    if (m->val) lv_label_set_text_fmt(m->val, th->meter == METER_BLOCKS ? "%d %%" : "%d", (int)(v * 100));
+    if (m->val) lv_label_set_text_fmt(m->val, th->meter == METER_BLOCKS ? "%d %%" : "%d", points);
 }
 
 static struct {
@@ -696,7 +697,7 @@ static void care_tick(lv_timer_t *t)
     if (TH_TERMINAL) {
         for (int i = 0; i < 5; i++) {
             care.want[i] = (int)lroundf(v[i] * 12);
-            lv_label_set_text_fmt(care.vals[i], "%d%%", (int)(v[i] * 100));
+            lv_label_set_text_fmt(care.vals[i], "%d%%", (int)lroundf(v[i] * 100));
             lv_obj_set_style_text_color(care.vals[i], lv_color_hex(v[i] < 0.25f ? th->dim : th->text), 0);
         }
         char s[64];
@@ -712,6 +713,12 @@ static void care_tick(lv_timer_t *t)
 
 static void care_feed(lv_event_t *e) { (void)e; pip_action(PIP_ACT_FEED); shell_home(); }
 static void care_play(lv_event_t *e) { (void)e; pip_action(PIP_ACT_PLAY); shell_home(); }
+static void sleep_pick(lv_event_t *e)
+{
+    (void)e;
+    shell_home();
+    pip_manual_sleep();
+}
 
 static void care_open_term(lv_obj_t *scr, const char *const *names)
 {
@@ -726,8 +733,9 @@ static void care_open_term(lv_obj_t *scr, const char *const *names)
         for (int k = 0; k < 12; k++) care.tc[i * 12 + k] = (th_cell_t){(int16_t)(196 + k * 11), (int16_t)y, 9, 16, th->off};
         care.shown[i] = 0;
     }
-    th_button_at(scr, 96, 292, 130, "кормить", true, care_feed);
-    th_button_at(scr, 240, 292, 130, "играть", false, care_play);
+    th_button_at(scr, 78, 292, 106, "кормить", true, care_feed);
+    th_button_at(scr, 192, 292, 98, "играть", false, care_play);
+    th_button_at(scr, 298, 292, 90, "сон", false, sleep_pick);
     care.grid = th_cells(scr, care.tc, 60);
     th_footer(scr, TH_DOWN " назад", 365);
     care.fill = lv_timer_create(care_fill, 40, NULL);
@@ -763,6 +771,8 @@ static void care_open(lv_obj_t *scr)
     lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 340);
     th_button(row, "Кормить", true, care_feed);
     th_button(row, "Играть", false, care_play);
+    th_button(row, "Сон", false, sleep_pick);
+    for (int i = 0; i < 3; i++) lv_obj_set_style_pad_hor(lv_obj_get_child(row, i), 14, 0);
     care_tick(NULL);
     care.timer = lv_timer_create(care_tick, 500, NULL);
 }
@@ -1400,13 +1410,6 @@ static bool style_button(int id)
     if (!TH_TERMINAL || id != PIP_BTN_PWR) return false;
     lv_async_call(style_apply, (void *)(intptr_t)st.focus);
     return true;
-}
-
-static void sleep_pick(lv_event_t *e)
-{
-    (void)e;
-    shell_home();
-    pip_manual_sleep();
 }
 
 static void style_open_term(lv_obj_t *scr)

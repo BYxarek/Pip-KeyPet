@@ -257,6 +257,7 @@ function fill() {
   cfg.links.forEach((l, i) => { $('ls' + i).value = l[0]; $('lh' + i).value = l[1]; $('lu' + i).value = l[2]; });
   $('power').value = [15, 30, 60, 120, 300, 0].includes(cfg.power) ? cfg.power : 30;
   $('bright').value = cfg.bright;
+  $('tapwake').checked = !!cfg.tapwake;
   $('eco').checked = !!cfg.eco;
   $('theme').value = cfg.theme; $('privacy').value = cfg.privacy;
   for (const [f] of FEATS) $('f' + f).checked = !!cfg.feat[f];
@@ -313,6 +314,20 @@ $('saveLinks').addEventListener('click', () => save('savedLinks', async () => {
 }));
 $('power').onchange = e => sendSetting('power ' + e.target.value);
 $('bright').onchange = e => sendSetting('bright ' + e.target.value);
+$('tapwake').onchange = async ({target}) => {
+  if (cfg?.tapwake === undefined) {
+    target.checked = false;
+    state(cfg ? 'Обновите прошивку для настройки пробуждения.' : 'Брелок отключён', !!(port || ble || bridge));
+    return;
+  }
+  try {
+    await send('tapwake ' + (target.checked ? 1 : 0));
+    await send('config');
+  } catch (e) {
+    target.checked = !!cfg.tapwake;
+    state(e.message, !!(port || ble || bridge));
+  }
+};
 $('eco').onchange = e => sendSetting('eco ' + (e.target.checked ? 1 : 0));
 $('theme').onchange = e => sendSetting('theme ' + e.target.value);
 $('privacy').onchange = e => sendSetting('privacy ' + e.target.value);

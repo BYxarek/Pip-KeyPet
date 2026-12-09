@@ -80,7 +80,7 @@ static void read_cb(lv_indev_t *i, lv_indev_data_t *d)
     (void)i;
     d->point.x = ptr.x;
     d->point.y = ptr.y;
-    d->state = ptr.down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    d->state = shell_touch_pressed(ptr.down, ptr.x, ptr.y) ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 /* RGB565 (byte-swapped, as the board's panel takes it) -> RGB24, with the round glass masked and a grey bezel around it */
@@ -128,6 +128,7 @@ static void run_event(const char *ev)
     else if (ev[0] == 'P') shell_button(PIP_BTN_PWR);
     else if (ev[0] == 'Z') shell_updating();
     else if (ev[0] == 'E') pip_eco(atoi(ev + 1) != 0);
+    else if (ev[0] == 'w') pip_set_tap_wake(atoi(ev + 1) != 0);
     else if (ev[0] == 'v') pip_feature(PIP_F_VOICE, atoi(ev + 1) != 0);
     else if (ev[0] == 'Y') shell_set_menu_style((shell_menu_style() + 1) % 3);
     else if (ev[0] == 'H') shell_set_theme(atoi(ev + 1));

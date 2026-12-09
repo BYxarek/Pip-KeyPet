@@ -164,7 +164,7 @@ int pet_event(pet_t *p, int ev)
         return bored ? PIP_YES : PIP_HAPPY;
     }
     case PET_STROKE:
-        p->love = clamp01(p->love + 0.05f), p->fun = clamp01(p->fun + 0.01f);
+        p->love = clamp01(p->love + 0.10f), p->fun = clamp01(p->fun + 0.05f);
         if (p->after_mood >= 0 && p->after_why == PET_AFTER_SULK) p->after_mood = -1; /* made up */
         return -1;
     case PET_POKE: p->annoy += 1, p->love = clamp01(p->love - 0.01f); return -1;

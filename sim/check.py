@@ -12,7 +12,7 @@ def run(events, secs=1.5, name="x", fps=30):
     path = os.path.join(tmp, name + ".png")
     out = subprocess.run([sim, "--out", path, "--secs", str(secs), "--fps", str(fps), "--events", events],
                          check=True, capture_output=True, text=True).stdout
-    status = dict(re.findall(r"(\w+)=(\S*)", out.splitlines()[-1]))
+    status = dict(re.findall(r"(\w+)=(\S*)", "\n".join(out.splitlines()[-2:])))
     # brightness = the strongest channel, so tinted eyes (red rage, green envy) still count as eyes
     rgb = Image.open(path).convert("RGB")
     r, g, b = rgb.split()
@@ -95,9 +95,12 @@ _, st = run("0.15:d150,233 " + stroke, 1.5)
 ok &= check("stroke -> pet (happy)", st["mood"] == "happy", st)
 _, st = run("0.15:d150,233 " + stroke, 3.8)
 ok &= check("long stroke -> love", st["mood"] == "love", st)
-_, st = run("0.2:p1", 1.0)
-ok &= check("bottom button (BOOT) -> meet (curious)", st["mood"] == "curious", st)
-_, st = run("0.2:p1", 2.0)
+for secs, attention, fun in ((1.5, 0, 0), (3.8, 0.10, 0.05), (5.0, 0.10, 0.05)):
+    _, before = run("0.05:T2", secs)
+    _, after = run("0.05:T2 0.15:d150,233 " + stroke, secs)
+    gains = tuple(round(float(after[key]) - float(before[key]), 2) for key in ("love", "fun"))
+    ok &= check(f"stroke ({secs}s): attention and fun gained once with the hearts", gains == (attention, fun), gains)
+_, st = run("0.2:km", 2.0)
 ok &= check("meet ends in like or dislike", st["reaction"] in ("likes", "dislikes", "shy", "wary"), st)
 # the pet behind the face
 r = subprocess.run([os.path.join(os.path.dirname(sim), "pet_test")], capture_output=True, text=True)
@@ -106,8 +109,33 @@ _, st = run("0.2:T8 0.5:F", 1.0)
 ok &= check("feeding a hungry pet -> yum", st["reaction"] == "yum", st)
 _, st = run("0.3:F", 0.8)
 ok &= check("feeding a full pet -> too full", st["reaction"] == "too" and st["mood"] == "nauseous", st)
+run("0.05:Krare_chance=0 0.2:T20", 1.4, "hungry")
+run("0.05:Krare_chance=0 0.2:T20 0.5:F", 1.4, "fed")
+for name, expected in (("hungry", True), ("fed", False)):
+    rgb = Image.open(os.path.join(tmp, name + ".png")).convert("RGB")
+    halves = (rgb.crop((0, 0, 233, 466)), rgb.crop((233, 0, 466, 466)))
+    red = [sum(r > 160 and g < 95 and b < 125 for r, g, b in half.getdata()) for half in halves]
+    ok &= check(f"{name}: apples in both eyes = {expected}", all((n > 80) == expected for n in red), red)
+drowsy, _ = run("0.1:nsleepy", 0.8)
+reopened, _ = run("0.1:nsleepy", 1.6)
+ok &= check("drowsy eyes close slowly and reopen",
+            4 * sum(drowsy.histogram()[160:]) < sum(reopened.histogram()[160:]), None)
 _, st = run("0.2:T13", 1.0)
 ok &= check("01:00 -> asleep on its own", st["mood"] == "asleep" and st["asleep"] == "1", st)
+def sleep_z(secs):
+    run("0.2:T13", secs, "sleep-z")
+    rgb = Image.open(os.path.join(tmp, "sleep-z.png")).convert("RGB")
+    rows = []
+    for y in range(70, 220):
+        for x in range(235, 350):
+            r, _, b = rgb.getpixel((x, y))
+            if b > 100 and b > r + 30:
+                rows.append(y)
+    return sum(rows) / len(rows) if rows else None
+
+z_low, z_high = sleep_z(1.0), sleep_z(1.5)
+ok &= check("a blue Z rises after the eyes shut", z_low is not None and z_high is not None and z_low > z_high + 15,
+            (z_low, z_high))
 _, st = run("0.2:T13 0.6:d233,233 0.65:u", 1.0)
 ok &= check("poke at night wakes him up", st["reaction"] == "woken" and st["asleep"] == "0", st)
 _, st = run("0.2:T21", 1.0)
@@ -126,15 +154,15 @@ _, st = run(pokes(12), 3.4)
 ok &= check("poked on and on: swearing", st["reaction"] == "fed" and st["mood"] == "swearing", st)
 _, st = run(pokes(3), 5.0)
 ok &= check("fed up wears off as a minute of annoyed (aftertaste)", st["mood"] == "annoyed" and st["why"] == "3.7", st)
-_, st = run("0.05:Kmeet_like=200 0.06:Kmeet_shy=1 0.2:p1", 2.0)
+_, st = run("0.05:Kmeet_like=200 0.06:Kmeet_shy=1 0.2:km", 2.0)
 ok &= check("meet: liked, shy", st["reaction"] == "shy" and st["mood"] == "shy", st)
-_, st = run("0.05:Kmeet_like=200 0.06:Kmeet_shy=0 0.2:p1", 2.0)
+_, st = run("0.05:Kmeet_like=200 0.06:Kmeet_shy=0 0.2:km", 2.0)
 ok &= check("meet: liked -> love", st["reaction"] == "likes" and st["mood"] == "love", st)
-_, st = run("0.05:Kmeet_like=-100 0.06:Kmeet_wary=1 0.2:p1", 2.0)
+_, st = run("0.05:Kmeet_like=-100 0.06:Kmeet_wary=1 0.2:km", 2.0)
 ok &= check("meet: disliked, wary -> suspicious", st["reaction"] == "wary" and st["mood"] == "suspicious", st)
-_, st = run("0.05:Kmeet_like=-100 0.06:Kmeet_wary=0 0.2:p1", 2.0)
+_, st = run("0.05:Kmeet_like=-100 0.06:Kmeet_wary=0 0.2:km", 2.0)
 ok &= check("meet: disliked -> angry", st["reaction"] == "dislikes" and st["mood"] == "angry", st)
-_, st = run("0.05:Kmeet_like=-100 " + pokes(3) + " 1.2:p1", 3.0)
+_, st = run("0.05:Kmeet_like=-100 " + pokes(3) + " 1.2:km", 3.0)
 ok &= check("meet while annoyed: disliked -> belligerent", st["mood"] == "belligerent", st)
 _, st = run("0.1:V35 2.5:V95 2.9:V35", 3.2)
 ok &= check("a bang (95 dB over a quiet room) -> shocked", st["reaction"] == "bang" and st["mood"] == "shocked", st)
@@ -245,8 +273,14 @@ for theme in (1, 3):
                 st["screen"] == "menu" and first.tobytes() == settled.tobytes(), st)
 _, st = run("0.2:oqr 0.6:B 1.2:B", 1.8)
 ok &= check("bottom button: app -> menu -> Pip", st["screen"] == "pip", st)
-_, st = run("0.3:B", 1.0)
-ok &= check("bottom button on Pip -> meet", st["reaction"] == "meet", st)
+for theme in (1, 3):
+    _, st = run(f"0.05:H{theme} 0.3:B", 1.0)
+    ok &= check(f"theme {theme}: bottom button on Pip opens the stats", st["screen"] == "care", st)
+    _, st = run(f"0.05:H{theme} 0.3:B 0.65:B", 1.2)
+    ok &= check(f"theme {theme}: bottom button returns from the stats to Pip", st["screen"] == "pip", st)
+_, st = run("0.2:T13 0.8:B", 1.2)
+ok &= check("bottom button opens stats while Pip dozes with the display on",
+            st["screen"] == "care" and st["asleep"] == "1", st)
 _, st = run("0.2:ostopwatch 0.5:P 1.0:P 1.4:B", 1.8)
 ok &= check("stopwatch keeps both buttons (start/lap, reset)", st["screen"] == "stopwatch", st)
 _, st = run("0.2:otimer 0.6:d179,325 0.65:u", 3.0)
@@ -256,17 +290,34 @@ ok &= check("1-minute timer rings: back to Pip, surprised", st["screen"] == "pip
 _, st = run("0.3:S 1.0:S 1.8:S 2.5:S 3.3:S 4.0:S", 4.5)
 ok &= check("shaken three times in a row -> dull for a while", st["mood"] == "dull" and st["reaction"] == "shaken", st)
 
-# Manual sleep is selected on the board. Touch and motion cannot interrupt it.
-manual = "0.05:H1 0.2:ostyle 0.6:d233,112 0.65:u"
-for inputs, expected in (
-        (" 1:d233,235 1.05:u 1.3:a0,0,-1 2.4:a0,1,0", "0"),
-        (" 1:P", "0"),
-        (" 1:P 1.8:P", "0"),
-        (" 1:B 1.2:B", "0"),
-        (" 1:P 1.2:P", "1")):
+# Manual sleep starts from Pip's stats and only three quick taps can wake him.
+manual = "0.05:H1 0.2:B 0.6:d350,365 0.68:u"
+triple = " 1:d233,235 1.08:u 1.2:d233,235 1.28:u 1.4:d233,235 1.48:u"
+for inputs in ("", " 1:P 1.2:P 1.4:B 1.6:a0,0,-1 2.4:a0,1,0",
+               triple.rsplit(" 1.4:", 1)[0], triple.replace("1.4:", "2.4:").replace("1.48:", "2.48:"),
+               triple.replace("1.48:u", "1.45:m300,235 1.55:u"), triple.replace("1.48:u", "1.8:u")):
     _, st = run(manual + inputs, 3.0)
-    ok &= check(f"manual sleep ({inputs.strip()}): display={expected}",
-                st["screen"] == "pip" and st["display"] == expected, st)
+    ok &= check(f"manual sleep holds ({inputs.strip() or 'stats button'})",
+                st["screen"] == "pip" and st["display"] == "0" and st["asleep"] == "1", st)
+img, st = run(manual + triple, 2.8)
+ok &= check("three taps start the wake animation on Pip's face",
+            st["screen"] == "pip" and st["display"] == "1" and st["asleep"] == "0" and eyes(img)[2] > 0, st)
+_, st = run(manual + triple + " 1.65:B", 2.2)
+ok &= check("bottom button opens stats as soon as the wake animation starts", st["screen"] == "care", st)
+_, st = run(manual + triple, 5.5)
+ok &= check("wake animation finishes without forwarding the tap", st["reaction"] == "awake", st)
+
+_, st = run("0.05:H3 0.2:B 0.6:d343,315 0.68:u", 1.2)
+ok &= check("manual sleep is also in the diagnostic stats", st["screen"] == "pip" and st["display"] == "0", st)
+
+locked = "0.05:w1 0.2:a0,0,-1 3:a0,1,0 3.15:P 3.25:N1"
+_, st = run(locked + " 3.4:d233,235 3.48:u", 4)
+ok &= check("triple-tap setting blocks flip, button, phone and one tap after face-down sleep",
+            st["display"] == "0", st)
+_, st = run(locked + " 3.4:d233,235 3.48:u 3.6:d233,235 3.68:u 3.8:d233,235 3.88:u", 5)
+ok &= check("triple-tap setting wakes after face-down sleep", st["display"] == "1" and st["asleep"] == "0", st)
+_, st = run("0.05:w1 31:a0,1,0 32:P 32.2:d233,235 32.28:u", 33)
+ok &= check("triple-tap setting blocks pickup and one tap after idle sleep", st["display"] == "0", st)
 
 # themes: picked in the Style app, the list menu, and every app opening in every theme
 _, st = run("0.05:H3 0.2:ostyle 0.5:d233,194 0.55:u 0.9:P", 1.4)

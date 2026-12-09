@@ -8,8 +8,9 @@
 void shell_create(void);
 void shell_time(int64_t unix_s, int tz_min);            /* wall clock for Pip and the apps */
 void shell_imu(float ax, float ay, float az, float dt); /* accelerometer in g, device axes */
+bool shell_gyro_wanted(void);                           /* the open app uses the gyroscope */
 void shell_gyro(float gx, float gy, float gz, float dt); /* gyroscope in deg/s, the same axes: for the apps that want it */
-void shell_button(int id);                              /* top PIP_BTN_PWR = menu / open, bottom PIP_BTN_BOOT = back / meet */
+void shell_button(int id);                              /* top PIP_BTN_PWR = menu / open, bottom PIP_BTN_BOOT = stats / back */
 void shell_button_up(int id);                           /* a key let go (only the bottom one tells: the top is the PMU's) */
 const char *shell_where(void);                          /* "pip", "menu" or the open app's id */
 enum { MENU_HONEYCOMB, MENU_CAROUSEL, MENU_LIST };
@@ -41,6 +42,7 @@ extern const int app_total;
 void apps_profile_changed(void);
 void apps_init(void);                  /* background work that outlives an open app (the timer) */
 void shell_home(void);                 /* back to Pip */
+bool shell_touch_pressed(bool down, int x, int y); /* consumes wake taps before LVGL sees them */
 void shell_updating(void);             /* "Обновление" over everything, held lit: the panel is about to flash */
 int64_t shell_local_time(void);        /* seconds, already shifted to the local zone: feed it to gmtime_r */
 void shell_battery(int percent, bool charging); /* from the power chip; -1 = unknown */

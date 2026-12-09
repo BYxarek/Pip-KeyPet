@@ -30,6 +30,7 @@ static struct {
     int tick_row; /* tick_row: the wheel clicks each time a new row reaches the middle */
     lv_draw_buf_t *sprites[ICON_COUNT];
     int open;  /* app index, -1 = none */
+    bool care_from_face;
     int style; /* MENU_* */
     /* carousel */
     float pos, drag_from, anim_from, anim_to;
@@ -567,6 +568,7 @@ static void close_app(void)
     if (sh.open < 0) return;
     if (apps[sh.open].close) apps[sh.open].close();
     sh.open = -1;
+    sh.care_from_face = false;
 }
 
 static void open_app(int i)
@@ -665,11 +667,10 @@ void shell_home(void)
     go(sh.pip_scr, LV_SCREEN_LOAD_ANIM_MOVE_BOTTOM, 250, app); /* an app screen is deleted after */
 }
 
-/* Top (PWR): Pip -> menu -> the app in the middle; apps may use it. Bottom (BOOT): "meet" on Pip,
-   back to Pip from the menu, back to the menu from an app unless the app uses it. */
+/* Top (PWR): Pip -> menu -> the app in the middle. Bottom (BOOT): Pip's stats, or back. */
 void shell_button(int id)
 {
-    if (pip_sleep_button(id)) return;
+    if (pip_touch_wake_only()) return;
     bool dark = !pip_display_on();
     pip_seen();
     if (dark) return; /* the press that wakes the screen does nothing else */
@@ -677,14 +678,22 @@ void shell_button(int id)
     lv_obj_t *now = lv_screen_active();
     if (now == sh.pip_scr) {
         if (id == PIP_BTN_PWR) show_menu();
-        else pip_meet();
+        else if (id == PIP_BTN_BOOT) sh.care_from_face = shell_open("care");
     } else if (now == sh.menu_scr) {
         if (id == PIP_BTN_PWR) open_app(sh.style == MENU_HONEYCOMB ? hex_focus() : sh.style == MENU_LIST ? sh.lo + list_middle() : car_middle());
         else if (sh.group) group_leave(); /* out of the games first */
         else shell_home();
     } else if (sh.open >= 0) {
-        if (!(apps[sh.open].button && apps[sh.open].button(id))) back_to_menu();
+        if (sh.care_from_face && id == PIP_BTN_BOOT) shell_home();
+        else if (!(apps[sh.open].button && apps[sh.open].button(id))) back_to_menu();
     }
+}
+
+bool shell_touch_pressed(bool down, int x, int y)
+{
+    bool blocked = pip_touch_wake_only();
+    if (pip_sleep_touch(down, x, y)) shell_home();
+    return down && !blocked;
 }
 
 void shell_time(int64_t unix_s, int tz_min)
@@ -696,12 +705,18 @@ void shell_time(int64_t unix_s, int tz_min)
 
 void shell_button_up(int id)
 {
+    if (pip_touch_wake_only()) return;
     if (sh.open >= 0 && apps[sh.open].button_up) apps[sh.open].button_up(id);
+}
+
+bool shell_gyro_wanted(void)
+{
+    return sh.open >= 0 && apps[sh.open].gyro;
 }
 
 void shell_gyro(float gx, float gy, float gz, float dt)
 {
-    if (sh.open >= 0 && apps[sh.open].gyro) apps[sh.open].gyro(gx, gy, gz, dt);
+    if (shell_gyro_wanted()) apps[sh.open].gyro(gx, gy, gz, dt);
 }
 
 void shell_imu(float ax, float ay, float az, float dt)

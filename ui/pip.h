@@ -41,7 +41,10 @@ void pip_power(int seconds);             /* fall asleep (screen off, no drawing)
 int pip_power_after(void);
 void pip_manual_sleep(void);
 bool pip_manual_sleeping(void);
-bool pip_sleep_button(int id);
+void pip_set_tap_wake(bool on);
+bool pip_tap_wake(void);
+bool pip_touch_wake_only(void);
+bool pip_sleep_touch(bool down, int x, int y); /* true when three taps wake Pip */
 void pip_hold_awake(bool on);              /* an app that is there to be looked at keeps him awake */
 int pip_display_level(void);               /* the panel: 0 off, 25 dimmed (about to sleep), 100 */
 void pip_eco(bool on);                     /* energy saving: fewer frames, the eyes ignore the tilt, no listening for breath or bangs */

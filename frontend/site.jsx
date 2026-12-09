@@ -64,6 +64,7 @@ function Settings() {
         <WireSelector id="power" label="Время до сна" initial={30} options={timeout}/>
         <WireSelector id="theme" label="Оформление" initial={1} options={[[1,'Приборка'],[3,'Диагностика']]}/>
         <WireSlider id="bright" label="Яркость" min={10} max={100} step={5} initial={80} formatValue={n => n + '%'}/>
+        <WireSwitch id="tapwake" label="Отключить автопробуждение" description="Спящий Пип проснётся после трёх быстрых касаний экрана."/>
         <WireSwitch id="eco" label="Энергосбережение" description="Во сне отключается Bluetooth. Уведомления придут после пробуждения."/>
       </Section>
       <Section title="Уведомления" description="Подключите iPhone в настройках Bluetooth и подтвердите код верхней кнопкой Пипа.">

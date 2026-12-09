@@ -242,9 +242,9 @@ static void config(void)
     ui_lock();
     profile_t *snapshot = profile_buf;
     *snapshot = profile;
-    append(&b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"theme\":%d,\"privacy\":%d,\"sleep\":%d,\"feat\":[",
+    append(&b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"tapwake\":%d,\"theme\":%d,\"privacy\":%d,\"sleep\":%d,\"feat\":[",
            esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(),
-           theme_index(), phone_privacy(), pip_manual_sleeping());
+           pip_tap_wake(), theme_index(), phone_privacy(), pip_manual_sleeping());
     for (int f = 0; f < PIP_F_COUNT; f++) append(&b, "%s%d", f ? "," : "", pip_feature_on(f));
     ui_unlock();
     append(&b, "],\"first\":"); JSON_FIELD(&b, snapshot->first);
@@ -364,6 +364,7 @@ static void command(debug_line_t *input)
     else if (!strcmp(c, "feat") && n > 2) pip_feature((int)a1, a2 != 0);
     else if (!strcmp(c, "power") && n > 1) pip_power((int)a1);      /* seconds to sleep, 0 never */
     else if (!strcmp(c, "eco") && n > 1) pip_eco(a1 != 0);              /* energy saving */
+    else if (!strcmp(c, "tapwake") && n > 1 && (a1 == 0 || a1 == 1)) pip_set_tap_wake(a1 == 1);
     else if (!strcmp(c, "bright") && n > 1) settings_bright((int)a1); /* % */
     else if (!strcmp(c, "privacy") && n > 1) phone_set_privacy((int)a1);
     else if (!strcmp(c, "theme") && n > 1) shell_set_theme((int)a1);
@@ -375,7 +376,7 @@ static void command(debug_line_t *input)
         else shell_home();
     } else if (!strcmp(c, "open") && n > 1) shell_open(arg[1]);
     else if (!strcmp(c, "home")) shell_home();
-    else if (!strcmp(c, "btn") && n > 1 && !pip_manual_sleeping()) shell_button((int)a1), shell_button_up((int)a1); /* a press, let go at once */
+    else if (!strcmp(c, "btn") && n > 1) shell_button((int)a1), shell_button_up((int)a1); /* a press, let go at once */
     else if (!strcmp(c, "meet")) pip_meet();
     else if (!strcmp(c, "update")) shell_updating(); /* the panel flashes next */
     else if (!strcmp(c, "dev")) pip_dev(n > 1 ? a1 != 0 : !pip_dev_on()); /* the developer overlay */
@@ -385,7 +386,7 @@ static void command(debug_line_t *input)
     else if (!strcmp(c, "wake")) pet_event(p, PET_WAKE);
     ui_unlock();
     if (((!strcmp(c, "feat") && n > 2) ||
-        (n > 1 && (!strcmp(c, "power") || !strcmp(c, "eco") || !strcmp(c, "bright") ||
+        (n > 1 && (!strcmp(c, "power") || !strcmp(c, "eco") || !strcmp(c, "tapwake") || !strcmp(c, "bright") ||
                   !strcmp(c, "theme") || !strcmp(c, "privacy")))) && !settings_save())
         put("@E settings-storage\n");
     if (tuning_changed && !settings_tuning_save()) put("@E tuning-storage\n");

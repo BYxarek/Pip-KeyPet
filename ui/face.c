@@ -278,7 +278,7 @@ FACE_HOT static void eye_rows(const face_t *f, const eye_t *e, const eye_setup_t
     pupil_line_t *lines = band->lines;
     const face_rect_t P = s->pupil;
     const int pbw = (P.x2 - P.x1 + 2) / 2;
-    const bool blocks = e->spiral <= 0 && pbw <= PB_MAX;
+    const bool blocks = !e->apple && e->spiral <= 0 && pbw <= PB_MAX;
     lines[0].y = lines[1].y = -100000;
 
     const float inv_dd = s->inv_dd;
@@ -442,6 +442,19 @@ FACE_HOT static void eye_rows(const face_t *f, const eye_t *e, const eye_setup_t
             bool real = near_pupil && dot(p, g) > 0; /* elsewhere pd is a stand-in: no gradient may be taken from it */
             if (real) {
                 ps = dot(p, t1), pt = dot(p, t2);
+                if (e->apple) {
+                    /* Two lobes, a stem and a leaf, all painted on the eye's surface. */
+                    float u = fabsf(ps) - 0.13f, v = pt - 0.06f + 0.15f * ps * ps;
+                    float body = 1 - 10.4f * u * u - 8.7f * v * v;
+                    u = ps - 0.15f, v = pt + 0.35f + 0.55f * u;
+                    float leaf = 1 - 42 * u * u - 145 * v * v;
+                    float stem = mn(0.026f - fabsf(ps + 0.16f * (pt + 0.25f)), 0.09f - fabsf(pt + 0.31f));
+                    uint16_t color = mix565(f->color, 0x7A63, clamp01(0.5f + 60 * stem));
+                    color = mix565(color, 0xF9A8, clamp01(0.5f + 11 * body));
+                    color = mix565(color, 0x35C9, clamp01(0.5f + 7 * leaf));
+                    buf[y * w + x] = swap_if(pixel(color, 0, shade, 0, cov, swap_if(buf[y * w + x], sw), x, y), sw);
+                    continue;
+                }
                 pd = rbox(ps, pt, pw, ph, prr);
                 if (hm > 0) pd += (heart(ps * inv_hs, -pt * inv_hs + 0.5f) * hs - pd) * hm;
             }

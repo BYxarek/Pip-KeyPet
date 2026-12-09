@@ -71,18 +71,19 @@ static void pet_load(void)
 typedef struct {
     int32_t power;
     uint8_t features, brightness, eco, theme, privacy, timer, camera;
-    uint8_t reserved;
+    uint8_t tap_wake; /* formerly reserved and zeroed */
 } settings_t;
 
 static SemaphoreHandle_t settings_mutex;
 static settings_t settings_saved;
 static atomic_int bright = 80;
-static atomic_bool bright_changed;
+static TaskHandle_t panel_handle;
+enum { PANEL_STATE = 1u << 0, PANEL_FRAME = 1u << 1 };
 int settings_brightness(void) { return bright; }
 void settings_bright(int pct)
 {
     bright = pct < 10 ? 10 : pct > 100 ? 100 : pct;
-    bright_changed = true;
+    if (panel_handle) xTaskNotify(panel_handle, PANEL_STATE, eSetBits);
 }
 
 static settings_t settings_snapshot(void)
@@ -90,7 +91,7 @@ static settings_t settings_snapshot(void)
     settings_t s = {
         .power = pip_power_after(), .brightness = bright, .eco = pip_eco_on(),
         .theme = theme_index(), .privacy = phone_privacy(),
-        .timer = apps_timer_minutes(), .camera = phone_camera_preset(),
+        .timer = apps_timer_minutes(), .camera = phone_camera_preset(), .tap_wake = pip_tap_wake(),
     };
     for (int f = 0; f < PIP_F_COUNT && f < 8; f++) s.features |= (uint8_t)(pip_feature_on(f) << f);
     return s;
@@ -178,6 +179,7 @@ static void settings_load(void)
     for (int f = 0; f < PIP_F_COUNT && f < 8; f++) pip_feature(f, (s.features >> f) & 1);
     settings_bright(s.brightness);
     pip_eco(s.eco != 0);
+    pip_set_tap_wake(s.tap_wake == 1);
     phone_set_privacy(s.privacy);
     apps_timer_preset(s.timer);
     phone_camera_restore(s.camera);
@@ -198,6 +200,8 @@ static void pet_save(const pet_t *state)
 #define QMI_CTRL2 0x03    /* accel: bits 6..4 range (001 = ±4 g), bits 3..0 rate (0110 = ~117 Hz) */
 #define QMI_CTRL3 0x04    /* gyro: bits 6..4 range (101 = ±512 deg/s), bits 3..0 rate, as the accel's */
 #define QMI_CTRL7 0x08    /* bit 0: accel enable, bit 1: gyro enable */
+#define QMI_ACCEL_EN 0x01
+#define QMI_GYRO_EN 0x02
 #define QMI_AX_L 0x35     /* accel x, y, z, then gyro x, y, z (0x3B): 12 bytes, little endian */
 #define QMI_LSB_PER_G 8192.0f
 #define QMI_LSB_PER_DPS 64.0f /* at ±512 deg/s */
@@ -243,19 +247,21 @@ static bool qmi_init(i2c_master_bus_handle_t bus)
         i2c_master_transmit_receive(qmi, &reg, 1, &id, 1, 50);
         ESP_LOGI(TAG, "QMI8658 at 0x%02X, WHO_AM_I=0x%02X (expect 0x05)", addr, id);
         return qmi_write(QMI_CTRL1, 0x40) == ESP_OK && qmi_write(QMI_CTRL2, 0x16) == ESP_OK &&
-               qmi_write(QMI_CTRL3, 0x56) == ESP_OK && qmi_write(QMI_CTRL7, 0x03) == ESP_OK;
+               qmi_write(QMI_CTRL3, 0x56) == ESP_OK && qmi_write(QMI_CTRL7, QMI_ACCEL_EN) == ESP_OK;
     }
     ESP_LOGW(TAG, "QMI8658 not found at 0x6A/0x6B, running without motion");
     return false;
 }
 
-static bool qmi_read(float a[3], float g[3]) /* accel in g, gyro in deg/s, both in device axes (the gyro turns with the chip too) */
+static bool qmi_read(float a[3], float *g) /* accel in g, optional gyro in deg/s, both in device axes */
 {
     uint8_t reg = QMI_AX_L, raw[12];
-    if (i2c_master_transmit_receive(qmi, &reg, 1, raw, 12, 50) != ESP_OK) return false;
-    float v[6];
-    for (int i = 0; i < 6; i++) v[i] = (int16_t)(raw[2 * i] | raw[2 * i + 1] << 8) / (i < 3 ? QMI_LSB_PER_G : QMI_LSB_PER_DPS);
-    for (int i = 0; i < 3; i++) a[i] = AXIS[i].sign * v[AXIS[i].src], g[i] = AXIS[i].sign * v[3 + AXIS[i].src];
+    if (i2c_master_transmit_receive(qmi, &reg, 1, raw, g ? sizeof raw : 6, 50) != ESP_OK) return false;
+    for (int i = 0; i < 3; i++) {
+        int j = 2 * AXIS[i].src;
+        a[i] = AXIS[i].sign * (int16_t)(raw[j] | raw[j + 1] << 8) / QMI_LSB_PER_G;
+        if (g) g[i] = AXIS[i].sign * (int16_t)(raw[j + 6] | raw[j + 7] << 8) / QMI_LSB_PER_DPS;
+    }
     return true;
 }
 
@@ -409,7 +415,6 @@ static bool pmu_pwr_pressed(void)
     return true;
 }
 
-/* 50 Hz: accelerometer and the BOOT key into the UI, plus a status line every 5 s */
 /* While the screen is lit the chip runs flat out (the face needs both cores at 240 MHz); dark, these locks go and
    it drops to 80 MHz and light-sleeps between wakeups, unless something else holds it (Bluetooth between its radio
    events, an open I2S, the USB host on the debug port). */
@@ -439,8 +444,10 @@ static void pm_lit(bool lit)
     ESP_LOGI(TAG, "chip %s", lit ? "awake" : "sleeping between wakeups");
 }
 
-static void IRAM_ATTR boot_edge(void *arg)
+static void IRAM_ATTR boot_press_isr(void *arg)
 {
+    /* GPIO wake and the CPU interrupt share a level trigger. Re-arm on release. */
+    gpio_intr_disable(BOOT_GPIO);
     BaseType_t woken = pdFALSE;
     vTaskNotifyGiveFromISR((TaskHandle_t)arg, &woken);
     if (woken) portYIELD_FROM_ISR();
@@ -458,24 +465,35 @@ static void sensors_task(void *arg)
     if (!power) ESP_LOGW(TAG, "AXP2101 not answering: no battery level, no PWR key");
     int64_t last_bat = 0, last_batlog = esp_timer_get_time();
     int64_t lit_us = 0;
-    bool ble_off = false, lit_held = true;
+    bool ble_off = false, touch_wake_only = false, eco = false;
+    uint8_t imu_mode = QMI_ACCEL_EN;
     gpio_config_t io = {.pin_bit_mask = 1ULL << BOOT_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE,
-                        .intr_type = GPIO_INTR_ANYEDGE};
+                        .intr_type = GPIO_INTR_LOW_LEVEL};
     ESP_ERROR_CHECK(gpio_config(&io));
-    ESP_ERROR_CHECK(gpio_isr_handler_add(BOOT_GPIO, boot_edge, xTaskGetCurrentTaskHandle()));
-    gpio_wakeup_enable(BOOT_GPIO, GPIO_INTR_LOW_LEVEL);
-    esp_sleep_enable_gpio_wakeup();
+    ESP_ERROR_CHECK(gpio_wakeup_enable(BOOT_GPIO, GPIO_INTR_LOW_LEVEL));
+    ESP_ERROR_CHECK(esp_sleep_enable_gpio_wakeup());
+    ESP_ERROR_CHECK(gpio_isr_handler_add(BOOT_GPIO, boot_press_isr, xTaskGetCurrentTaskHandle()));
     int64_t last = esp_timer_get_time(), last_log = last, last_save = last;
+    int64_t last_boot_press = 0;
     int boot_prev = 1;
     float mic_peak = 0;
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(panel_want ? 20 : 50));
+        int level = panel_want;
+        int poll_ms = level ? 20 : touch_wake_only || eco ? 100 : 50;
+        bool boot_irq = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(poll_ms)) != 0;
         int64_t now = esp_timer_get_time();
         float dt = (now - last) / 1e6f, a[3], g[3];
-        if (panel_want) lit_us += now - last;
+        if (level) lit_us += now - last;
         last = now;
-        int boot = gpio_get_level(BOOT_GPIO);
-        bool have_a = imu && qmi_read(a, g), pwr = power && pmu_pwr_pressed();
+        bool boot = gpio_get_level(BOOT_GPIO);
+        bool boot_pressed = boot_prev && (boot_irq || !boot) && now - last_boot_press >= 30000;
+        if (boot_pressed) {
+            last_boot_press = now;
+            ESP_LOGI(TAG, "BOOT pressed");
+        }
+        bool have_gyro = level && (imu_mode & QMI_GYRO_EN);
+        bool have_a = imu && !touch_wake_only && (imu_mode & QMI_ACCEL_EN) && qmi_read(a, have_gyro ? g : NULL);
+        bool pwr = power && pmu_pwr_pressed();
         bool battery = false;
         if (power && now - last_bat >= 2000000) {
             last_bat = now;
@@ -493,7 +511,10 @@ static void sensors_task(void *arg)
             const pet_t *pet = pip_pet_state(&n);
             if (pet->last < 1735689600) pip_pet_rebase(time(NULL)); /* he lived on a made-up clock: no jump in age */
         }
-        if (have_a) shell_imu(a[0], a[1], a[2], dt), shell_gyro(g[0], g[1], g[2], dt);
+        if (have_a) {
+            shell_imu(a[0], a[1], a[2], dt);
+            if (have_gyro) shell_gyro(g[0], g[1], g[2], dt);
+        }
         if (mic_db() > mic_peak) mic_peak = mic_db();
         shell_time(pet_clock(), tz_min);
         if (save) {
@@ -503,26 +524,35 @@ static void sensors_task(void *arg)
         }
         /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
            (a long press is the PMU's own power off) */
-        if (boot_prev && !boot) shell_button(PIP_BTN_BOOT);
-        if (!boot_prev && boot) shell_button_up(PIP_BTN_BOOT);
+        if (boot_pressed) shell_button(PIP_BTN_BOOT);
+        if (boot && (!boot_prev || boot_pressed)) shell_button_up(PIP_BTN_BOOT);
         if (pwr) shell_button(PIP_BTN_PWR);
         if (battery) shell_battery(bat.pct, bat.charging);
         const char *screen = shell_where();
         pip_info_t in;
         pip_get_info(&in);
-        panel_want = pip_display_level();
-        bool eco = pip_eco_on();
-        bool want_mic = panel_want && pip_mic_wanted();
-        bool quiet = eco && !panel_want && !android_link_keep_radio(); /* saving energy: Bluetooth sleeps with the screen */
+        int next_level = pip_display_level();
+        touch_wake_only = pip_touch_wake_only();
+        eco = pip_eco_on();
+        uint8_t next_imu = touch_wake_only ? 0 : QMI_ACCEL_EN;
+        if (next_level && shell_gyro_wanted()) next_imu |= QMI_GYRO_EN;
+        bool want_mic = next_level && pip_mic_wanted();
+        bool quiet = pip_manual_sleeping() || (eco && !next_level && !android_link_keep_radio());
         ui_unlock();
-        if (atomic_exchange(&mic_requested, want_mic) != want_mic && mic_handle) xTaskNotifyGive(mic_handle);
-        boot_prev = boot;
-        if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
-        if (lit_held != (panel_want > 0)) {
-            lit_held = panel_want > 0;
-            pm_lit(lit_held);
+        if (boot && (!boot_prev || boot_irq)) gpio_intr_enable(BOOT_GPIO);
+        if (atomic_exchange(&mic_requested, want_mic) != want_mic) {
+            if (mic_handle) xTaskNotifyGive(mic_handle);
             wake_audio();
         }
+        boot_prev = boot;
+        if (quiet != ble_off) ble_off = quiet, ble_quiet(quiet);
+        if (next_level && !level) pm_lit(true);
+        if (next_level != level) {
+            panel_want = next_level;
+            xTaskNotify(panel_handle, PANEL_STATE, eSetBits);
+        }
+        if (!next_level && level) pm_lit(false);
+        if (imu && next_imu != imu_mode && qmi_write(QMI_CTRL7, next_imu) == ESP_OK) imu_mode = next_imu;
         if (save) pet_save(&snapshot);
         /* Local controls can move continuously (the timer arc). Coalesce their writes. */
         static int64_t last_settings;
@@ -626,7 +656,7 @@ static void audio_task(void *arg)
     static int16_t buf[256];
     for (;;) {
         if (!voice_busy()) {
-            if (open && !panel_want && !mic_on()) esp_codec_dev_close(spk), open = false;
+            if (open && !mic_requested && !mic_on()) esp_codec_dev_close(spk), open = false;
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
@@ -655,7 +685,7 @@ static void audio_task(void *arg)
 static esp_lcd_panel_io_handle_t lcd_io;
 static esp_lcd_panel_handle_t lcd_panel;
 static esp_lcd_touch_handle_t lcd_touch;
-static SemaphoreHandle_t te_sem, chunk_free, ui_mutex, stream_req, flushed;
+static SemaphoreHandle_t te_sem, chunk_free, ui_mutex, flushed;
 static uint8_t *chunk_buf[2]; /* internal DMA buffers the rows go out through, allocated once */
 static lv_area_t box, dirty = {LCD_W, LCD_H, -1, -1}; /* the rows to send, the rows changed so far */
 static const uint8_t *frame;
@@ -777,7 +807,7 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
     disp_flushing = d;
     frame_screen = shell_where();
     xSemaphoreTake(flushed, 0); /* a "done" left over from a flush nobody waited for */
-    xSemaphoreGive(stream_req);
+    xTaskNotify(panel_handle, PANEL_FRAME, eSetBits);
 }
 
 /* One address window for the rows, then the pixels in chunks: copied from the PSRAM frame into one internal
@@ -834,18 +864,35 @@ static esp_err_t rows_out(const lv_area_t *r, const uint8_t *src)
 static void panel_task(void *arg)
 {
     for (;;) {
-        bool req = xSemaphoreTake(stream_req, pdMS_TO_TICKS(50)) == pdTRUE;
-        if (atomic_exchange(&bright_changed, false) || panel_want != panel_lit) { /* on or off: from here, so nothing else talks to the panel meanwhile */
-            int was = panel_lit;
-            panel_lit = panel_want;
-            if (!panel_lit) brightness(0), esp_lcd_panel_disp_on_off(lcd_panel, false);
-            else {
-                if (!was) esp_lcd_panel_disp_on_off(lcd_panel, true);
-                brightness(bright * panel_lit / 100);
+        uint32_t events;
+        if (xTaskNotifyWait(0, UINT32_MAX, &events, portMAX_DELAY) != pdTRUE) continue;
+        int level = panel_want, was = panel_lit;
+        if (!level && was) {
+            panel_lit = 0;
+            gpio_intr_disable(LCD_TE_GPIO);
+            brightness(0);
+            ESP_ERROR_CHECK_WITHOUT_ABORT(esp_lcd_panel_disp_on_off(lcd_panel, false));
+            /* CO5300 Sleep In/Out keeps the QSPI setup and avoids a reset and full init on wake. */
+            ESP_ERROR_CHECK_WITHOUT_ABORT(esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x10 << 8, NULL, 0));
+            vTaskDelay(pdMS_TO_TICKS(120));
+        } else if (level) {
+            if (!was) {
+                ESP_ERROR_CHECK_WITHOUT_ABORT(esp_lcd_panel_io_tx_param(lcd_io, 0x02 << 24 | 0x11 << 8, NULL, 0));
+                vTaskDelay(pdMS_TO_TICKS(120));
+                ESP_ERROR_CHECK_WITHOUT_ABORT(esp_lcd_panel_disp_on_off(lcd_panel, true));
+                gpio_intr_enable(LCD_TE_GPIO);
+                atomic_store(&panel_retry, true); /* redraw anything that changed while asleep */
             }
-            ESP_LOGI(TAG, "screen %s", !panel_lit ? "off" : panel_lit < 100 ? "dimmed" : "on");
+            if (level != was || (events & PANEL_STATE)) brightness(bright * level / 100);
+            panel_lit = level;
         }
-        if (!req) continue;
+        if (level != was) ESP_LOGI(TAG, "screen %s", !level ? "off" : level < 100 ? "dimmed" : "on");
+        if (!(events & PANEL_FRAME)) continue;
+        if (!level) {
+            lv_display_flush_ready(disp_flushing);
+            xSemaphoreGive(flushed);
+            continue;
+        }
         int64_t t0 = esp_timer_get_time();
         xSemaphoreTake(te_sem, 0);                 /* an old pulse does not count */
         bool te = xSemaphoreTake(te_sem, pdMS_TO_TICKS(25)) == pdTRUE;
@@ -907,26 +954,38 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
         return;
     }
 #endif
-    esp_lcd_touch_point_data_t p;
+    esp_lcd_touch_point_data_t p = {0};
     uint8_t n = 0;
-    esp_lcd_touch_read_data(lcd_touch);
+    esp_err_t read = esp_lcd_touch_read_data(lcd_touch);
     esp_lcd_touch_get_data(lcd_touch, &p, &n, 1);
     if (n) data->point.x = p.x, data->point.y = p.y;
-    data->state = n ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    data->state = read != ESP_FAIL && shell_touch_pressed(n > 0, p.x, p.y)
+        ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 static uint32_t tick_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 static void lvgl_task(void *arg)
 {
+    lv_display_t *display = lv_display_get_default();
+    lv_timer_t *refresh = lv_display_get_refr_timer(display);
+    bool refresh_enabled = true;
     for (;;) {
         ui_lock();
-        if (panel_lit && atomic_exchange(&panel_retry, false)) lv_obj_invalidate(lv_screen_active());
+        bool lit = panel_lit > 0;
+        if (lit != refresh_enabled) {
+            refresh_enabled = lit;
+            /* An LVGL invalidation would otherwise resume its refresh timer during sleep. */
+            lv_display_enable_invalidation(display, lit);
+            if (lit) lv_timer_resume(refresh);
+            else lv_timer_pause(refresh);
+        }
+        if (lit && atomic_exchange(&panel_retry, false)) lv_obj_invalidate(lv_screen_active());
         uint32_t wait = lv_timer_handler();
         ui_unlock();
-        /* Pip's tick asks every 4 ms; dark, nothing is drawn, so 20 times a second lets the chip sleep between */
-        uint32_t cap = panel_lit ? 10 : 50;
-        if (!panel_lit) wait = cap;
+        /* Poll fast enough to see the releases between wake taps. */
+        uint32_t cap = lit ? 10 : 30;
+        if (!lit) wait = cap;
         vTaskDelay(pdMS_TO_TICKS(wait < 1 ? 1 : wait > cap ? cap : wait));
     }
 }
@@ -962,7 +1021,6 @@ static lv_display_t *display_start(void)
     chunk_free = xSemaphoreCreateCounting(2, 2);
     for (int k = 0; k < 2; k++) chunk_buf[k] = heap_caps_malloc(LCD_CHUNK, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     assert(chunk_buf[0] && chunk_buf[1]);
-    stream_req = xSemaphoreCreateBinary();
     flushed = xSemaphoreCreateBinary();
     ui_mutex = xSemaphoreCreateRecursiveMutex();
     gpio_config_t te = {.pin_bit_mask = 1ULL << LCD_TE_GPIO, .mode = GPIO_MODE_INPUT, .intr_type = GPIO_INTR_POSEDGE};
@@ -987,7 +1045,8 @@ static lv_display_t *display_start(void)
     lv_indev_t *indev = lv_indev_create();
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_read);
-    xTaskCreatePinnedToCore(panel_task, "panel", 4096, NULL, 7, NULL, 0);
+    BaseType_t panel_created = xTaskCreatePinnedToCore(panel_task, "panel", 4096, NULL, 7, &panel_handle, 0);
+    ESP_ERROR_CHECK(panel_created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     return disp;
 }
 

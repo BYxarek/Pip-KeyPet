@@ -21,7 +21,7 @@ static void read_cb(lv_indev_t *i, lv_indev_data_t *d)
     (void)i;
     d->point.x = ptr.x;
     d->point.y = ptr.y;
-    d->state = ptr.down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    d->state = shell_touch_pressed(ptr.down, ptr.x, ptr.y) ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 EMSCRIPTEN_KEEPALIVE void sim_init(unsigned seed)

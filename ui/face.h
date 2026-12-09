@@ -2,6 +2,7 @@
    Each eye is a lit ellipsoid seen orthographically, with the pupil painted on its surface,
    plus flat 2D cuts (lid, smile) for expressions. */
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct {
@@ -21,6 +22,7 @@ typedef struct {
     float spiral;            /* hypnotic spiral pupil, 0..1 */
     float veins;             /* red veins on the white, 0..1 */
     float wet;               /* tears welling up on the lower lid, 0..1 */
+    bool apple;              /* an apple in place of the pupil */
 } eye_t;
 
 typedef struct { int x1, y1, x2, y2; } face_rect_t; /* inclusive; empty when x2 < x1 */

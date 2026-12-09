@@ -8,6 +8,7 @@
 #include "pet.h"
 #include "voice.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define SCR 466
@@ -175,7 +176,7 @@ static struct {
     float intro;       /* seconds into waking up after power-on; < 0: done */
     int bat_pct;
     int tz;
-    float stroke_t, shakes, last_voice, greet_t;
+    float shakes, last_voice, greet_t, sleep_fx;
     float dark_in;  /* > 0: the screen goes dark in this many seconds (lying face down) */
     bool dark;      /* the screen is off: nothing to draw */
     float room_db, mic_t, bang_wait, bang_db, last_bang; /* the room's level, and a bang waiting to be sure it is no breath */
@@ -248,7 +249,7 @@ void *pip_pet(void) { return &s.pet; }
 
 static void say(int sound)
 {
-    if (sound < 0 || !FEAT(PIP_F_VOICE)) return;
+    if (sound < 0 || !FEAT(PIP_F_VOICE) || pip_touch_wake_only()) return;
     voice_say(sound);
     s.last_voice = s.t;
 }
@@ -342,9 +343,13 @@ void pip_note(void)
 #define DARK_AFTER_S 1.0f
 #define DARK_AGAIN_S 5.0f /* woken by a button while still face down: dark again after this */
 static bool manual_sleep;
+static bool tap_wake;
 
 bool pip_display_on(void) { return !manual_sleep && !s.dark; }
 bool pip_manual_sleeping(void) { return manual_sleep; }
+void pip_set_tap_wake(bool on) { tap_wake = on; }
+bool pip_tap_wake(void) { return tap_wake; }
+bool pip_touch_wake_only(void) { return manual_sleep || (tap_wake && s.dark); }
 
 /* Power: left alone for a while (no touch, no button, not picked up, nothing from the phone) the screen dims, then goes
    dark and the face stops drawing - the face and the panel are most of the battery. A touch, a button, picking him up
@@ -363,43 +368,71 @@ int pip_display_level(void) { return !pip_display_on() ? 0 : pw.dim ? 25 : 100; 
 
 static void light_up(void)
 {
-    if (manual_sleep) return;
+    if (pip_touch_wake_only()) return;
     pw.idle = 0, pw.dozed = pw.dim = false;
     s.dark = false;
     s.dark_in = s.imu.face_down && FEAT(PIP_F_FACEDOWN) ? DARK_AGAIN_S : 0;
 }
 
-static uint32_t sleep_press;
-static bool sleep_press_pending;
-
 void pip_manual_sleep(void)
 {
     manual_sleep = true;
-    sleep_press_pending = false;
     s.dark = true;
     s.dark_in = 0;
     s.touching = s.petting = false;
     pet_event(&s.pet, PET_SLEEP);
 }
 
-bool pip_sleep_button(int id)
+bool pip_sleep_touch(bool down, int x, int y)
 {
-    if (!manual_sleep) return false;
-    if (id == 0) { /* navigation / power button */
-        if (sleep_press_pending && lv_tick_elaps(sleep_press) <= 500) {
-            manual_sleep = false;
-            light_up();
-            pet_event(&s.pet, PET_WAKE);
+    static bool was_down, candidate;
+    static uint32_t pressed, first;
+    static int start_x, start_y, taps;
+    bool changed = down != was_down;
+    was_down = down;
+    if (!pip_touch_wake_only()) {
+        candidate = false;
+        taps = 0;
+        return false;
+    }
+
+    uint32_t now = lv_tick_get();
+    if (taps && now - first > 750) taps = 0;
+    if (down && changed) {
+        pressed = now;
+        start_x = x;
+        start_y = y;
+        candidate = true;
+    } else if (down && candidate && (abs(x - start_x) > 24 || abs(y - start_y) > 24)) {
+        candidate = false;
+        taps = 0;
+    } else if (!down && changed) {
+        if (!candidate || now - pressed > TAP_MS) {
+            taps = 0;
+            return false;
         }
-        sleep_press = lv_tick_get();
-        sleep_press_pending = manual_sleep;
-    } else sleep_press_pending = false;
-    return true;
+        candidate = false;
+        if (!taps) first = pressed;
+        if (++taps == 3) {
+            taps = 0;
+            manual_sleep = false;
+            pw.idle = 0;
+            pw.dozed = pw.dim = s.dark = false;
+            s.dark_in = 0;
+            s.touching = s.petting = false;
+            s.react_mood = -1;
+            s.meet_pending = false;
+            pet_event(&s.pet, PET_WAKE);
+            pip_wake_up();
+            return true;
+        }
+    }
+    return false;
 }
 
 void pip_seen(void)
 {
-    if (manual_sleep) return;
+    if (pip_touch_wake_only()) return;
     light_up();
     int r = pet_event(&s.pet, PET_SEEN); /* back after hours alone: glad, or sulking if he felt left */
     if (r >= 0) react(r, 3.0f, r == PIP_HURT ? "sulks" : "glad you're back"), s.greet_t = 1.2f;
@@ -464,7 +497,7 @@ void pip_key(char k)
 
 void pip_imu(float ax, float ay, float az, float dt)
 {
-    if (manual_sleep) return;
+    if (pip_touch_wake_only()) return;
     int ev = imu_feed(&s.imu, ax, ay, az, dt);
     /* picked up? gravity, smoothed, against how he lay when he dozed off */
     float k = fminf(1, dt * 5);
@@ -632,10 +665,13 @@ static void update(float dt)
     /* reactions */
     s.annoy = fmaxf(0, s.annoy - dt * 0.4f);
     s.shakes = fmaxf(0, s.shakes - dt / 20); /* three shakes within about a minute */
-    if (s.petting && s.touching && (s.pet_recent -= dt) > 0) {
+    if (!s.pet.asleep && s.petting && s.touching && (s.pet_recent -= dt) > 0) {
+        float before = s.pet_total;
         s.pet_total += dt;
-        if ((s.stroke_t += dt) > 0.5f) { s.stroke_t = 0; pet_event(&s.pet, PET_STROKE); }
-        if (s.pet_total > 2.5f) react(PIP_LOVE, 2.5f, "love");
+        if (s.pet_total >= 2.5f) {
+            if (before < 2.5f) pet_event(&s.pet, PET_STROKE);
+            react(PIP_LOVE, 2.5f, "love");
+        }
         else if (s.react_mood != PIP_LOVE) react(PIP_HAPPY, 1.0f, "pet");
         if (s.react_mood == PIP_HAPPY && !voice_busy()) say(VOICE_PURR); /* keeps purring while stroked */
     }
@@ -699,6 +735,14 @@ static void update(float dt)
         if (s.intro >= 0) m = &wake;
     }
     bool awake = m->closed < 1 && s.intro < 0;
+    bool hungry = false, drowsy = mood == PIP_SLEEPY || mood == PIP_TIRED || mood == PIP_EXHAUSTED;
+    if (awake && s.auto_mood && s.react_mood < 0) {
+        for (int i = 0; i < PET_URGES; i++) {
+            const pet_urge_t *urge = &pet_tune.urges[i];
+            if (urge->need == 0 && s.pet.food < urge->line) hungry = true;
+            if (urge->need == 1 && s.pet.energy < urge->line) drowsy = true;
+        }
+    }
     float rate = or1(m->look_rate), amp = or1(m->look_amp);
 
     if (awake && (s.next_blink -= dt) <= 0) {
@@ -760,6 +804,11 @@ static void update(float dt)
     float swing = sinf(s.t * 13); /* yes / no: the head swings about twice a second, the pupils stay on you */
     float hy = s.head_yaw.x + s.wag.x * swing, hp = s.head_pitch.x + s.nod.x * swing, hr = s.head_roll.x;
     float open = fmaxf(s.open.x, 0) * (1 - shut), sq = s.squash.x;
+    if (awake && drowsy) {
+        /* Briefly nod off, then open the eyes again until the pet actually sleeps. */
+        float phase = fmodf(s.t, 3.2f);
+        if (phase < 1.6f) open *= 1 - 0.97f * (0.5f - 0.5f * cosf(phase * (6.2831853f / 1.6f)));
+    }
     float trem = fmaxf(s.tremble.x, 0), jx = frand(-1, 1) * trem, jy = frand(-1, 1) * trem;
     for (int i = 0; i < 2; i++) {
         float side = i ? 1.0f : -1.0f;
@@ -789,8 +838,14 @@ static void update(float dt)
         float dz = s.dizzy.x * 0.45f, ph = s.t * 9 * side;
         e->look_x = fmaxf(-0.85f, fminf(0.85f, s.look_x.x - e->yaw + cosf(ph) * dz - side * m->cross));
         e->look_y = fmaxf(-0.7f, fminf(0.7f, s.look_y.x - hp + sinf(ph) * dz));
-        e->pw = sh->pw;
-        e->ph = sh->ph;
+        e->apple = hungry;
+        e->pw = hungry ? 0.48f : sh->pw;
+        e->ph = hungry ? 0.52f : sh->ph;
+        if (hungry) {
+            e->look_x = -e->yaw + 0.22f * s.look_x.x;
+            e->look_y = 0.15f - hp + 0.10f * s.look_y.x;
+            e->lid = fminf(e->lid, 0.16f);
+        }
         e->square = sh->square;
         e->heart = sh->heart;
         e->glint = sh->glint;
@@ -808,15 +863,23 @@ static void update(float dt)
     s.face.blush = fmaxf(s.blush.x, 0);
     /* the screen is dark: no rain, no bobbing "?" - they would keep LVGL drawing for nobody */
     effects(s.dark ? FX_NONE : m->fx, dt);
-    const char *text = s.dark ? NULL : m->text;
+    bool sleeping = !s.dark && s.intro < 0 && mood == PIP_ASLEEP && s.open.x < 0.10f;
+    s.sleep_fx = sleeping ? fmodf(s.sleep_fx + dt, 1.9f) : 0;
+    const char *text = s.dark ? NULL : sleeping ? "Z" : m->text;
 
     /* text above the eyes: swearing shakes, a question mark bobs */
     if (text != s.text_shown) {
         s.text_shown = text;
         lv_label_set_text(s.text, text ? text : "");
-        lv_obj_set_style_text_color(s.text, lv_color_hex(m->text_color), 0);
+        lv_obj_set_style_text_color(s.text, lv_color_hex(sleeping ? 0xA8D8FF : m->text_color), 0);
     }
-    if (text) {
+    if (sleeping) {
+        float phase = s.sleep_fx / 1.9f;
+        float fade = fminf(1, fminf(phase * 8, (1 - phase) * 3));
+        lv_obj_set_style_opa(s.text, (lv_opa_t)(255 * fade), 0);
+        lv_obj_align(s.text, LV_ALIGN_TOP_MID, 34 + (int)(phase * 55), 185 - (int)(phase * 100));
+    } else if (text) {
+        lv_obj_set_style_opa(s.text, LV_OPA_COVER, 0);
         float bob = mood == PIP_SWEARING ? 0 : sinf(s.t * 3) * 6;
         lv_obj_align(s.text, LV_ALIGN_TOP_MID, (int)(jx * 2), 48 + (int)(bob + jy * 2));
     }
@@ -998,7 +1061,7 @@ static void tick_cb(lv_timer_t *t)
     (void)t;
     uint32_t el = lv_tick_elaps(s.last_tick);
     s.last_tick = lv_tick_get();
-    update(fminf(el / 1000.0f, 0.1f));
+    if (!pip_touch_wake_only()) update(fminf(el / 1000.0f, 0.1f));
     if (s.dark || lv_obj_get_screen(s.canvas) != lv_screen_active()) { /* dark, or an app is open: keep living, skip drawing */
         s.last_swap = lv_tick_get(); /* and the time away is no slow frame */
         return;
@@ -1035,7 +1098,7 @@ static void tick_cb(lv_timer_t *t)
 /* tap = poke, press and stroke = pet, press and hold = Pip looks at the finger */
 static void touch_cb(lv_event_t *e)
 {
-    if (manual_sleep) return;
+    if (pip_touch_wake_only()) return;
     lv_event_code_t code = lv_event_get_code(e);
     if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
         lv_point_t p;
@@ -1052,7 +1115,7 @@ static void touch_cb(lv_event_t *e)
         s.press_tick = lv_tick_get();
         s.touching = true;
         s.petting = false;
-        s.path = s.pet_total = 0;
+        s.path = s.pet_total = s.pet_recent = 0;
     } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
         s.touching = false;
         s.next_look = frand(0.4f, 1.0f);

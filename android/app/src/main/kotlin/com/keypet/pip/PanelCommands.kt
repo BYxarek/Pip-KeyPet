@@ -17,9 +17,10 @@ internal fun savePanelSetting(service: PipService, action: String, data: JSONObj
             if (seconds !in setOf(0, 15, 30, 60, 120, 300)) return
             service.save(listOf("power $seconds")) { it.optInt("power") == seconds }
         }
-        "eco" -> {
+        "eco", "tapwake" -> {
             val enabled = data.optBoolean("value")
-            service.save(listOf("eco " + if (enabled) 1 else 0)) { it.flag("eco") == enabled }
+            val value = if (enabled) 1 else 0
+            service.save(listOf("$action $value")) { it.has(action) && it.flag(action) == enabled }
         }
         "feature" -> {
             val index = data.optInt("index", -1)

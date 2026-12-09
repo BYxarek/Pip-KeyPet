@@ -198,7 +198,7 @@ fn settings(s: &V) -> Vec<V> {
             "Приложение",
             "",
             vec![choice(
-                "Цветовая тема",
+                "Тема приложения",
                 s["appTheme"].clone(),
                 options(&[
                     ("system", "Системная"),
@@ -241,7 +241,9 @@ fn display(s: &V) -> Vec<V> {
         section(
             "Питание",
             if flag(&c["sleep"]) {
-                "Пип спит. Дважды нажмите верхнюю кнопку на брелоке, чтобы его разбудить."
+                "Пип спит. Трижды быстро коснитесь экрана брелока, чтобы его разбудить."
+            } else if flag(&c["tapwake"]) {
+                "Чтобы разбудить Пипа, трижды быстро коснитесь экрана брелока."
             } else {
                 ""
             },
@@ -260,6 +262,7 @@ fn display(s: &V) -> Vec<V> {
                     json!({"action":"power","key":"power"}),
                     enabled,
                 ),
+                toggle("Отключить автопробуждение", flag(&c["tapwake"]), act("tapwake"), enabled && c.get("tapwake").is_some()),
                 toggle("Энергосбережение", flag(&c["eco"]), act("eco"), enabled),
             ],
         ),
